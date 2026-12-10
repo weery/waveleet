@@ -30,8 +30,8 @@ Requires Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). GNU Make is
 optional and only needed for the `make` shortcuts.
 
 ```sh
-uv sync --locked --extra dev --extra gui
-uv run --locked --extra dev --extra gui pytest
+uv sync --locked --extra dev --extra gui --extra api
+uv run --locked --extra dev --extra gui --extra api pytest
 ```
 
 Common commands are also available through the Makefile:
@@ -95,6 +95,24 @@ Or, after syncing the development environment, run `make gui`. PyQt6 is an optio
 creates `logs/` and writes each run's standard output and errors to a timestamped
 `logs/gui-*.log` file.
 
+## FastAPI application
+
+The ASGI application is available as `waveleet.app:app`. Install the optional
+`api` extra and start it with:
+
+```sh
+make app
+```
+
+The target starts Uvicorn with auto-reload at its default local address. You can
+also run the equivalent command directly:
+
+```sh
+uv run --locked --extra api uvicorn waveleet.app:app --reload
+```
+
+The initial API provides `GET /health`, returning `{"status": "ok"}`.
+
 ## Implementation sessions
 
 The session roadmap and completion record are maintained in
@@ -105,24 +123,26 @@ on slow scenes. The separate solver experiment will check a guaranteed maximum e
 
 ## Package layout
 
-- `format.py` — bitstream structure and serialization.
-- `spatial.py` — 2D spatial wavelet transforms.
-- `bitplane.py` — embedded coefficient coding and truncation.
-- `temporal.py` — motion-compensated temporal lifting.
-- `rate_control.py` — motion-aware rate-distortion allocation.
-- `metrics.py` — image/video quality and flicker measurements.
-- `gui.py` — PyQt desktop window and application startup.
+The Python package is organized by application layer:
 
-`spatial.py` provides separable Haar and 5/3 LeGall transforms. `format.py` defines
-a fixed, versioned coefficient-frame header and float32 serialization. These are the
-base primitives for the progressive bitstream implementation in later sessions.
+- `waveleet/core/` — transforms, bitstream format, synthetic sequences, and codec
+  algorithm modules.
+- `waveleet/cli/` — Typer command wiring and CLI entrypoint.
+- `waveleet/gui/` — PyQt desktop interface and timestamped GUI runner.
+- `waveleet/app/` — FastAPI ASGI application.
+
+The original flat imports (such as `waveleet.spatial` and `waveleet.gui`) remain
+available as compatibility interfaces. `waveleet.core.spatial` provides separable
+Haar and 5/3 LeGall transforms; `waveleet.core.format` defines the fixed, versioned
+coefficient-frame header and float32 serialization.
 
 ## Synthetic sequences
 
-`waveleet.synthetic` provides deterministic RGB `uint8` arrays for testing:
+`waveleet.core.synthetic` provides deterministic RGB `uint8` arrays for testing
+(`waveleet.synthetic` remains a compatibility import):
 
 ```python
-from waveleet.synthetic import fast_motion_sequence, slow_detailed_sequence
+from waveleet.core.synthetic import fast_motion_sequence, slow_detailed_sequence
 
 fast = fast_motion_sequence(width=160, height=96, frame_count=24, seed=0)
 slow = slow_detailed_sequence(width=160, height=96, frame_count=24, seed=0)

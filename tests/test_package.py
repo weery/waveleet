@@ -20,3 +20,11 @@ def test_planned_modules_are_importable():
 
     for module in modules:
         import_module(f"waveleet.{module}")
+
+    for module in modules:
+        import_module(f"waveleet.core.{module}")
+
+
+def test_application_layers_are_importable():
+    for module in ("waveleet.cli", "waveleet.gui", "waveleet.app"):
+        import_module(module)

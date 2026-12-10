@@ -1,1 +1,1 @@
-"""Motion-aware rate-distortion allocation across subbands."""
+"""Compatibility module; implementation belongs to waveleet.core.rate_control."""

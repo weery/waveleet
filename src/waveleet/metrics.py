@@ -1,1 +1,1 @@
-"""Image and video quality metrics, including temporal flicker."""
+"""Compatibility module; implementation belongs to waveleet.core.metrics."""

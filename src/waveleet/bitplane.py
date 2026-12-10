@@ -1,1 +1,1 @@
-"""Embedded coefficient coding and progressive truncation."""
+"""Compatibility module; implementation belongs to waveleet.core.bitplane."""

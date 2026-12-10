@@ -55,8 +55,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from waveleet.spatial import dwt_2d, haar_2d, inverse_haar_2d
-from waveleet.synthetic import fast_motion_sequence, slow_detailed_sequence
+from waveleet.core.spatial import dwt_2d, haar_2d, inverse_haar_2d
+from waveleet.core.synthetic import fast_motion_sequence, slow_detailed_sequence
 
 
 class _PreviewContent(QWidget):

@@ -27,15 +27,17 @@ Follow session order unless the user explicitly changes scope.
 
 ## Module responsibilities
 
-- `format.py`: bitstream headers, serialization, and format validation.
-- `spatial.py`: 2D wavelet transforms and inverses.
-- `bitplane.py`: embedded coefficient coding and truncation behavior.
-- `temporal.py`: temporal lifting and motion compensation.
-- `rate_control.py`: motion-aware rate-distortion decisions.
-- `metrics.py`: PSNR, SSIM, and flicker measurements.
-- `synthetic.py`: deterministic synthetic test sequences.
-- `gui.py`: PyQt desktop widgets and application startup.
-- `cli.py`: only command wiring and user-facing file/process orchestration.
+- `core/format.py`: bitstream headers, serialization, and format validation.
+- `core/spatial.py`: 2D wavelet transforms and inverses.
+- `core/bitplane.py`: embedded coefficient coding and truncation behavior.
+- `core/temporal.py`: temporal lifting and motion compensation.
+- `core/rate_control.py`: motion-aware rate-distortion decisions.
+- `core/metrics.py`: PSNR, SSIM, and flicker measurements.
+- `core/synthetic.py`: deterministic synthetic test sequences.
+- `gui/main.py`: PyQt desktop widgets and application startup.
+- `gui/runner.py`: GUI process and timestamped log orchestration.
+- `cli/`: command wiring and user-facing file/process orchestration.
+- `app/`: FastAPI application and HTTP interface.
 
 Do not place codec algorithms or unrelated business logic in CLI functions.
 
@@ -60,9 +62,9 @@ Do not place codec algorithms or unrelated business logic in CLI functions.
 ## Validation commands
 
 ```sh
-uv sync --locked --extra dev --extra gui
-uv run --locked --extra dev --extra gui pytest
-uv run --locked --extra dev --extra gui python -m compileall -q src tests
+uv sync --locked --extra dev --extra gui --extra api
+uv run --locked --extra dev --extra gui --extra api pytest
+uv run --locked --extra dev --extra gui --extra api python -m compileall -q src tests
 make test
 make check
 make style

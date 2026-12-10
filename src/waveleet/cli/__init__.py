@@ -9,7 +9,11 @@ from pathlib import Path
 import typer
 from PIL import Image
 
-from waveleet.synthetic import RGBSequence, fast_motion_sequence, slow_detailed_sequence
+from waveleet.core.synthetic import (
+    RGBSequence,
+    fast_motion_sequence,
+    slow_detailed_sequence,
+)
 
 app = typer.Typer(no_args_is_help=True)
 

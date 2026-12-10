@@ -1,4 +1,4 @@
-.PHONY: help sync install test check lint typecheck style gui generate reference-video
+.PHONY: help sync install test check lint typecheck style gui app generate reference-video
 
 FFMPEG ?= ffmpeg
 FPS ?= 24
@@ -16,16 +16,17 @@ help:
 	@echo "  make typecheck Run static type checks with ty"
 	@echo "  make style   Run Ruff and ty checks"
 	@echo "  make gui     Launch the PyQt desktop application"
+	@echo "  make app     Launch the FastAPI application"
 	@echo "  make generate        Generate both 10-second synthetic PNG sequences"
 	@echo "  make reference-video Encode multiple lossy reference videos"
 
 sync:
-	uv sync --locked --extra dev --extra gui
+	uv sync --locked --extra dev --extra gui --extra api
 
 install: sync
 
 test:
-	uv run --locked --extra dev --extra gui pytest
+	uv run --locked --extra dev --extra gui --extra api pytest
 
 check:
 	uv run --locked --extra dev --extra gui python -m compileall -q src tests
@@ -40,7 +41,10 @@ typecheck:
 style: lint typecheck
 
 gui:
-	uv run --locked --extra gui python -m waveleet.gui_runner
+	uv run --locked --extra gui python -m waveleet.gui.runner
+
+app:
+	uv run --locked --extra api uvicorn waveleet.app:app --reload
 
 generate:
 	uv run --locked waveleet generate --profile both --duration-seconds "$(VIDEO_SECONDS)" --fps "$(FPS)"
