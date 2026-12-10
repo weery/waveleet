@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -13,16 +14,19 @@ from PyQt6.QtCore import QPoint, QPointF, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
+    QCursor,
     QFont,
     QFontDatabase,
     QImage,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
 )
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QColorDialog,
     QComboBox,
     QDockWidget,
     QFileDialog,
@@ -55,6 +59,8 @@ class ImagePreview(QGraphicsView):
     """Image display that supports wheel zooming and drag panning."""
 
     selected = pyqtSignal(arguments=[])
+    _brush_cursor: QCursor | None = None
+    _eraser_cursor: QCursor | None = None
 
     def __init__(self) -> None:
         super().__init__()
@@ -80,6 +86,9 @@ class ImagePreview(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self._fit_to_view = True
         self._last_drag_position: QPoint | None = None
+        self._paint_handler: Callable[[QPointF, bool], None] | None = None
+        self._painting_tool: str | None = None
+        self._painting_in_progress = False
 
     def set_image(self, pixmap: QPixmap) -> None:
         self._pixmap_item.setPixmap(pixmap)
@@ -118,6 +127,82 @@ class ImagePreview(QGraphicsView):
     def center_image(self) -> None:
         self.reset_view()
 
+    def set_paint_handler(
+        self,
+        handler: Callable[[QPointF, bool], None],
+    ) -> None:
+        self._paint_handler = handler
+
+    def set_painting_tool(self, tool: str | None) -> None:
+        self._painting_tool = tool
+        if tool == "brush":
+            self.setCursor(self._brush_tool_cursor())
+        elif tool == "eraser":
+            self.setCursor(self._eraser_tool_cursor())
+        else:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    @classmethod
+    def _brush_tool_cursor(cls) -> QCursor:
+        if cls._brush_cursor is None:
+            pixmap = QPixmap(32, 32)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(
+                QPen(
+                    QColor("#000000"),
+                    7,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                )
+            )
+            painter.drawLine(QPoint(7, 7), QPoint(25, 25))
+            painter.setPen(
+                QPen(
+                    QColor("#ffffff"),
+                    3,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                )
+            )
+            painter.drawLine(QPoint(7, 7), QPoint(25, 25))
+            head = QPainterPath()
+            head.moveTo(2, 2)
+            head.quadTo(8, 2, 12, 8)
+            head.lineTo(8, 13)
+            head.quadTo(3, 9, 2, 2)
+            head.closeSubpath()
+            painter.setPen(QPen(QColor("#000000"), 2))
+            painter.setBrush(QColor("#ffffff"))
+            painter.drawPath(head)
+            painter.end()
+            cls._brush_cursor = QCursor(pixmap, 2, 2)
+        return cls._brush_cursor
+
+    @classmethod
+    def _eraser_tool_cursor(cls) -> QCursor:
+        if cls._eraser_cursor is None:
+            pixmap = QPixmap(32, 32)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            eraser = QPainterPath()
+            eraser.moveTo(2, 2)
+            eraser.lineTo(15, 5)
+            eraser.lineTo(27, 17)
+            eraser.lineTo(17, 27)
+            eraser.lineTo(5, 15)
+            eraser.closeSubpath()
+            painter.setPen(QPen(QColor("#000000"), 2))
+            painter.setBrush(QColor("#ffffff"))
+            painter.drawPath(eraser)
+            painter.setPen(QPen(QColor("#000000"), 1))
+            painter.drawLine(QPoint(10, 10), QPoint(20, 20))
+            painter.end()
+            cls._eraser_cursor = QCursor(pixmap, 2, 2)
+        return cls._eraser_cursor
+
     @property
     def image_pixmap(self) -> QPixmap:
         return self._pixmap_item.pixmap()
@@ -132,6 +217,14 @@ class ImagePreview(QGraphicsView):
             and not self._pixmap_item.pixmap().isNull()
         ):
             self.selected.emit()
+            if (
+                self._painting_tool in {"brush", "eraser"}
+                and self._paint_handler is not None
+            ):
+                self._painting_in_progress = True
+                self._paint_handler(self.mapToScene(event.position().toPoint()), True)
+                event.accept()
+                return
             self._last_drag_position = event.position().toPoint()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -139,6 +232,10 @@ class ImagePreview(QGraphicsView):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        if self._painting_in_progress and self._paint_handler is not None:
+            self._paint_handler(self.mapToScene(event.position().toPoint()), False)
+            event.accept()
+            return
         if self._last_drag_position is not None:
             current_position = event.position().toPoint()
             scene_delta = self.mapToScene(
@@ -153,8 +250,9 @@ class ImagePreview(QGraphicsView):
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            self._painting_in_progress = False
             self._last_drag_position = None
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.set_painting_tool(self._painting_tool)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -362,6 +460,10 @@ class MainWindow(QMainWindow):
         self._view_levels = [1, 1, 1, 1]
         self._view_descriptions = [""] * 4
         self._selected_view_index = 0
+        self._base_image: NDArray[np.uint8] | None = None
+        self._undo_images: list[NDArray[np.uint8]] = []
+        self._stroke_last_point: QPointF | None = None
+        self._brush_color = QColor("#ff4040")
         self.image_previews: list[ImagePreview] = []
         self.preview_panes: list[QFrame] = []
         self.preview_titles: list[QLabel] = []
@@ -545,6 +647,13 @@ class MainWindow(QMainWindow):
             preview.selected.connect(
                 lambda view_index=index: self._select_view(view_index)
             )
+            preview.set_paint_handler(
+                lambda position, is_start, view_index=index: self._paint_at(
+                    view_index,
+                    position,
+                    is_start,
+                )
+            )
             pane_layout.addWidget(preview, stretch=1)
 
             row, column = divmod(index, 2)
@@ -639,6 +748,38 @@ class MainWindow(QMainWindow):
         self.transform_form = transform_form
         layout.addWidget(transform_group)
 
+        self.paint_group = QGroupBox("Painting")
+        paint_form = QFormLayout(self.paint_group)
+        self.paint_tool = QComboBox()
+        self.paint_tool.setObjectName("paintTool")
+        self.paint_tool.addItem("Pan", "pan")
+        self.paint_tool.addItem("Brush", "brush")
+        self.paint_tool.addItem("Eraser", "eraser")
+        self.paint_tool.currentIndexChanged.connect(self._sync_painting)
+        paint_form.addRow("Tool", self.paint_tool)
+
+        self.brush_size = QSpinBox()
+        self.brush_size.setObjectName("brushSize")
+        self.brush_size.setRange(1, 128)
+        self.brush_size.setValue(8)
+        paint_form.addRow("Size (px)", self.brush_size)
+
+        painting_actions = QWidget()
+        painting_actions_layout = QHBoxLayout(painting_actions)
+        painting_actions_layout.setContentsMargins(0, 0, 0, 0)
+        self.brush_color_button = QPushButton("Brush color")
+        self.brush_color_button.setObjectName("brushColorButton")
+        self.brush_color_button.setText(f"Color: {self._brush_color.name()}")
+        self.brush_color_button.clicked.connect(self._choose_brush_color)
+        painting_actions_layout.addWidget(self.brush_color_button)
+        self.undo_button = QPushButton("Undo")
+        self.undo_button.setObjectName("undoPaintButton")
+        self.undo_button.setEnabled(False)
+        self.undo_button.clicked.connect(self._undo_paint)
+        painting_actions_layout.addWidget(self.undo_button)
+        paint_form.addRow(painting_actions)
+        layout.addWidget(self.paint_group)
+
         self.center_button = QPushButton("Center")
         self.center_button.setObjectName("centerImageButton")
         self.center_button.clicked.connect(self._center_selected_view)
@@ -657,6 +798,9 @@ class MainWindow(QMainWindow):
         self.addDockWidget(
             Qt.DockWidgetArea.RightDockWidgetArea,
             self.settings_dock,
+        )
+        self.paint_group.setVisible(
+            self._view_modes[self._selected_view_index] == "original",
         )
         self._update_settings_visibility()
 
@@ -728,9 +872,13 @@ class MainWindow(QMainWindow):
 
     def _set_source_image(self, image: NDArray[np.uint8], name: str) -> None:
         self._source_image = np.ascontiguousarray(image)
+        self._base_image = self._source_image.copy()
         self._source_name = name
         self._coefficient_scale_cache.clear()
         self._haar_detail_scale_cache = None
+        self._undo_images.clear()
+        self.undo_button.setEnabled(False)
+        self._stroke_last_point = None
         for preview in self.image_previews:
             preview.reset_view()
         self.source_info.setText(
@@ -744,6 +892,7 @@ class MainWindow(QMainWindow):
             return
         self._view_modes[self._selected_view_index] = str(mode)
         self._update_settings_visibility()
+        self._sync_painting()
         self._refresh_preview(self._selected_view_index)
 
     def _change_selected_view_level(self, level: int) -> None:
@@ -769,6 +918,7 @@ class MainWindow(QMainWindow):
         self.preview_mode.blockSignals(mode_signals_blocked)
         self.levels.blockSignals(level_signals_blocked)
         self._update_settings_visibility()
+        self._sync_painting()
         self.image_info.setText(self._view_descriptions[index])
 
     def _update_settings_visibility(self) -> None:
@@ -778,9 +928,110 @@ class MainWindow(QMainWindow):
             mode in {"haar", "haar-basis", "5/3"},
         )
         self.configuration_note.setVisible(mode == "haar-basis")
+        self.paint_group.setVisible(mode == "original")
+
+    def _sync_painting(self, *_args: object) -> None:
+        tool = self.paint_tool.currentData()
+        for index, preview in enumerate(self.image_previews):
+            preview.set_painting_tool(
+                str(tool)
+                if self._view_modes[index] == "original" and tool in {"brush", "eraser"}
+                else None
+            )
 
     def _center_selected_view(self) -> None:
         self.image_previews[self._selected_view_index].center_image()
+
+    def _choose_brush_color(self) -> None:
+        color = QColorDialog.getColor(
+            self._brush_color,
+            self,
+            "Choose brush color",
+        )
+        if color.isValid():
+            self._brush_color = color
+            self.brush_color_button.setText(f"Color: {color.name()}")
+
+    def _undo_paint(self) -> None:
+        if not self._undo_images:
+            return
+        self._source_image = self._undo_images.pop()
+        self.undo_button.setEnabled(bool(self._undo_images))
+        self._refresh_all_previews()
+
+    def _paint_at(
+        self,
+        view_index: int,
+        scene_position: QPointF,
+        is_start: bool,
+    ) -> None:
+        if self._source_image is None or self._base_image is None:
+            return
+        if self._view_modes[view_index] != "original":
+            return
+
+        image_position = self.image_previews[view_index].image_position
+        image_position_on_source = scene_position - image_position
+        if is_start:
+            self._stroke_last_point = None
+            image_height, image_width = self._source_image.shape[:2]
+            if not (
+                0.0 <= image_position_on_source.x() < image_width
+                and 0.0 <= image_position_on_source.y() < image_height
+            ):
+                return
+            self._undo_images.append(self._source_image.copy())
+            if len(self._undo_images) > 20:
+                self._undo_images.pop(0)
+            self.undo_button.setEnabled(True)
+            self._stroke_last_point = image_position_on_source
+        elif self._stroke_last_point is None:
+            return
+
+        start = self._stroke_last_point
+        if start is None:
+            return
+        self._paint_segment(start, image_position_on_source)
+        self._stroke_last_point = image_position_on_source
+        self._refresh_all_previews()
+
+    def _paint_segment(self, start: QPointF, end: QPointF) -> None:
+        if self._source_image is None or self._base_image is None:
+            return
+
+        height, width = self._source_image.shape[:2]
+        radius = max(self.brush_size.value() / 2.0, 0.5)
+        x_min = max(0, int(np.floor(min(start.x(), end.x()) - radius)))
+        x_max = min(width, int(np.ceil(max(start.x(), end.x()) + radius + 1)))
+        y_min = max(0, int(np.floor(min(start.y(), end.y()) - radius)))
+        y_max = min(height, int(np.ceil(max(start.y(), end.y()) + radius + 1)))
+        if x_min >= x_max or y_min >= y_max:
+            return
+
+        grid_y, grid_x = np.ogrid[y_min:y_max, x_min:x_max]
+        delta_x = end.x() - start.x()
+        delta_y = end.y() - start.y()
+        distance_squared = delta_x * delta_x + delta_y * delta_y
+        if distance_squared == 0.0:
+            nearest_x = start.x()
+            nearest_y = start.y()
+        else:
+            projection = np.clip(
+                ((grid_x - start.x()) * delta_x + (grid_y - start.y()) * delta_y)
+                / distance_squared,
+                0.0,
+                1.0,
+            )
+            nearest_x = start.x() + projection * delta_x
+            nearest_y = start.y() + projection * delta_y
+
+        mask = (grid_x - nearest_x) ** 2 + (grid_y - nearest_y) ** 2 <= radius * radius
+        region = self._source_image[y_min:y_max, x_min:x_max]
+        if self.paint_tool.currentData() == "eraser":
+            original_region = self._base_image[y_min:y_max, x_min:x_max]
+            region[mask] = original_region[mask]
+        else:
+            region[mask] = self._brush_color.getRgb()[:3]
 
     def _refresh_all_previews(self) -> None:
         for index in range(len(self.image_previews)):

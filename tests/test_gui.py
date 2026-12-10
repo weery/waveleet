@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt6.QtGui import QMouseEvent, QWheelEvent
+from PyQt6.QtGui import QColor, QMouseEvent, QWheelEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -110,6 +110,125 @@ def test_selecting_view_changes_configuration_target(application):
     window.close()
 
 
+def test_painting_updates_all_views_and_supports_erase_and_undo(application):
+    window = MainWindow()
+    window._set_source_image(np.zeros((32, 32, 3), dtype=np.uint8), "Canvas")
+    window._select_view(0)
+    window.paint_tool.setCurrentIndex(window.paint_tool.findData("brush"))
+    window.brush_size.setValue(7)
+    window._brush_color = QColor("#ff0000")
+    window.show()
+    application.processEvents()
+
+    preview = window.image_previews[0]
+    viewport = preview.viewport()
+    assert viewport is not None
+    click_position = QPoint(viewport.width() // 2, viewport.height() // 2)
+    image_position = preview.mapToScene(click_position) - preview.image_position
+    pixel_x = int(image_position.x())
+    pixel_y = int(image_position.y())
+    cache_keys = [view.image_pixmap.cacheKey() for view in window.image_previews]
+
+    def painted_pixel() -> tuple[int, ...]:
+        assert window._source_image is not None
+        return tuple(window._source_image[pixel_y, pixel_x])
+
+    def send_mouse_event(event_type, button, buttons) -> None:
+        QApplication.sendEvent(
+            viewport,
+            QMouseEvent(
+                event_type,
+                QPointF(click_position),
+                QPointF(viewport.mapToGlobal(click_position)),
+                button,
+                buttons,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+
+    send_mouse_event(
+        QEvent.Type.MouseButtonPress,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+    )
+    assert painted_pixel() == (255, 0, 0)
+    assert all(
+        view.image_pixmap.cacheKey() != cache_key
+        for view, cache_key in zip(window.image_previews, cache_keys)
+    )
+    send_mouse_event(
+        QEvent.Type.MouseButtonRelease,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+    )
+
+    window.paint_tool.setCurrentIndex(window.paint_tool.findData("eraser"))
+    send_mouse_event(
+        QEvent.Type.MouseButtonPress,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+    )
+    assert painted_pixel() == (0, 0, 0)
+    send_mouse_event(
+        QEvent.Type.MouseButtonRelease,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+    )
+
+    window.undo_button.click()
+    assert painted_pixel() == (255, 0, 0)
+    window.undo_button.click()
+    assert painted_pixel() == (0, 0, 0)
+    assert not window.undo_button.isEnabled()
+
+    window.close()
+
+
+def test_brush_and_eraser_use_distinct_cursors(application):
+    window = MainWindow()
+    window._select_view(0)
+    window.paint_tool.setCurrentIndex(window.paint_tool.findData("brush"))
+    brush_cursor = window.image_previews[0].cursor()
+
+    assert brush_cursor.shape() != Qt.CursorShape.OpenHandCursor
+    assert not brush_cursor.pixmap().isNull()
+    brush_image = brush_cursor.pixmap().toImage()
+    opaque_colors = [
+        brush_image.pixelColor(x, y)
+        for y in range(brush_image.height())
+        for x in range(brush_image.width())
+        if brush_image.pixelColor(x, y).alpha() > 0
+    ]
+    assert all(color.red() == color.green() == color.blue() for color in opaque_colors)
+    assert any(color.red() == 0 for color in opaque_colors)
+    assert any(color.red() == 255 for color in opaque_colors)
+    assert brush_cursor.hotSpot() == QPoint(2, 2)
+    assert window.image_previews[1].cursor().shape() == Qt.CursorShape.OpenHandCursor
+
+    window.paint_tool.setCurrentIndex(window.paint_tool.findData("eraser"))
+    eraser_cursor = window.image_previews[0].cursor()
+
+    assert eraser_cursor.shape() != Qt.CursorShape.OpenHandCursor
+    assert not eraser_cursor.pixmap().isNull()
+    assert eraser_cursor.pixmap().cacheKey() != brush_cursor.pixmap().cacheKey()
+    eraser_image = eraser_cursor.pixmap().toImage()
+    eraser_colors = [
+        eraser_image.pixelColor(x, y)
+        for y in range(eraser_image.height())
+        for x in range(eraser_image.width())
+        if eraser_image.pixelColor(x, y).alpha() > 0
+    ]
+    assert all(color.red() == color.green() == color.blue() for color in eraser_colors)
+    assert any(color.red() == 0 for color in eraser_colors)
+    assert any(color.red() == 255 for color in eraser_colors)
+    assert eraser_cursor.hotSpot() == QPoint(2, 2)
+
+    window.paint_tool.setCurrentIndex(window.paint_tool.findData("pan"))
+    assert window.image_previews[0].cursor().shape() == Qt.CursorShape.OpenHandCursor
+
+    window.close()
+
+
 def test_banner_buttons_switch_analysis_pages(application):
     window = MainWindow()
 
@@ -158,6 +277,7 @@ def test_transform_preview_settings_update_center_image(application):
     assert image_info is not None
     assert levels.value() == 1
     assert levels.isHidden()
+    assert not window.paint_group.isHidden()
 
     preview_mode.setCurrentIndex(1)
     assert not levels.isHidden()
@@ -186,6 +306,7 @@ def test_settings_are_visible_only_for_relevant_preview_modes(application):
     preview_mode.setCurrentIndex(preview_mode.findData("haar-basis"))
     assert not levels.isHidden()
     assert not note.isHidden()
+    assert window.paint_group.isHidden()
 
     preview_mode.setCurrentIndex(preview_mode.findData("5/3"))
     assert not levels.isHidden()
@@ -194,6 +315,7 @@ def test_settings_are_visible_only_for_relevant_preview_modes(application):
     preview_mode.setCurrentIndex(preview_mode.findData("original"))
     assert levels.isHidden()
     assert note.isHidden()
+    assert not window.paint_group.isHidden()
     assert not center_button.isHidden()
 
     window.close()

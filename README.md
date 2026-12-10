@@ -66,6 +66,9 @@ mode, transform level, zoom, and pan. The Levels control appears only for transf
 views, and the Haar explanation only appears in Haar basis mode. Scroll over an
 image to zoom and drag to pan, even when the whole image fits in its pane. Use the
 Center button to recenter and fit the selected view.
+When an Original image pane is selected, choose Pan, Brush, or Eraser; set brush
+color and size, and undo the last stroke. Painting and erasing update all four
+views as you draw, and the eraser restores pixels from the loaded image.
 Video analysis currently shows a placeholder until temporal workflows are
 implemented.
 Changing levels preserves the preview dimensions and uses a consistent contrast
