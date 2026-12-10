@@ -1,0 +1,1 @@
+"""Motion-compensated temporal lifting."""
