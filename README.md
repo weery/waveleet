@@ -81,7 +81,9 @@ uv run --locked --extra gui waveleet gui
 ```
 
 Or, after syncing the development environment, run `make gui`. PyQt6 is an optional
-`gui` extra, so users of the CLI-only tools do not need to install it.
+`gui` extra, so users of the CLI-only tools do not need to install it. `make gui`
+creates `logs/` and writes each run's standard output and errors to a timestamped
+`logs/gui-*.log` file.
 
 ## Implementation sessions
 

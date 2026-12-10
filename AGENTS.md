@@ -41,16 +41,20 @@ Do not place codec algorithms or unrelated business logic in CLI functions.
 
 ## Implementation workflow
 
-1. Inspect the relevant module, tests, README section, and Makefile target.
-2. State or choose a small session goal and implement it surgically.
-3. Prefer tests that verify measurable behavior rather than constants or imports.
-4. Use focused round-trip, edge-case, and truncation tests.
-5. Update directly related README and Makefile documentation.
-6. Run the smallest relevant test command, then the full suite when the change
+1. At the start of each new task, follow
+   [the log investigation skill](.github/skills/log-investigation/SKILL.md).
+   Report a proposed fix for any actionable stack trace, but do not implement
+   that fix unless the user separately requests it.
+2. Inspect the relevant module, tests, README section, and Makefile target.
+3. State or choose a small session goal and implement it surgically.
+4. Prefer tests that verify measurable behavior rather than constants or imports.
+5. Use focused round-trip, edge-case, and truncation tests.
+6. Update directly related README and Makefile documentation.
+7. Run the smallest relevant test command, then the full suite when the change
    affects shared code.
-7. For every major code change, run the `style-check` skill and make
+8. For every major code change, run the `style-check` skill and make
    sure `make style` passes before reporting completion.
-8. Never claim FFmpeg, H.264, or external-tool validation unless it was actually
+9. Never claim FFmpeg, H.264, or external-tool validation unless it was actually
    run in the current environment.
 
 ## Validation commands

@@ -40,7 +40,7 @@ typecheck:
 style: lint typecheck
 
 gui:
-	uv run --locked --extra gui waveleet gui
+	uv run --locked --extra gui python -m waveleet.gui_runner
 
 generate:
 	uv run --locked waveleet generate --profile both --duration-seconds "$(VIDEO_SECONDS)" --fps "$(FPS)"
