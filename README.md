@@ -2,9 +2,9 @@
 
 Wavelet-based experimental video codec with a progressive, truncatable bitstream.
 
-The project is at the scaffolding stage. The codec and bitstream format are not
-implemented yet. The CLI can generate synthetic PNG sequences and encode reference
-H.264 videos.
+The project has completed its initial format-and-spatial-transform session. The CLI
+can generate synthetic PNG sequences and encode reference H.264 videos. Embedded
+entropy coding and temporal motion compensation are planned in later sessions.
 
 ## Goals
 
@@ -69,8 +69,9 @@ on slow scenes. The separate solver experiment will check a guaranteed maximum e
 - `rate_control.py` — motion-aware rate-distortion allocation.
 - `metrics.py` — image/video quality and flicker measurements.
 
-These modules define ownership boundaries only; their codec functionality remains to
-be designed and implemented in the planned sessions.
+`spatial.py` provides separable Haar and 5/3 LeGall transforms. `format.py` defines
+a fixed, versioned coefficient-frame header and float32 serialization. These are the
+base primitives for the progressive bitstream implementation in later sessions.
 
 ## Synthetic sequences
 
