@@ -58,13 +58,16 @@ the local environment in sync with it.
 The PyQt6 desktop workbench uses a unified dark theme with a top banner, dockable
 input and configuration panels, and a central image preview. The banner switches
 between Image analysis and Video analysis. Image analysis starts with a generated
-sample; you can open an image or generate a fast/slow sample. Its configuration
-panel can switch between the source image and Haar/5/3 coefficient previews. Video
-analysis currently shows a placeholder until temporal workflows are implemented.
-The image view also includes a Haar basis mode that decomposes the current image
-into its LL low-pass and LH, HL, and HH detail contributions at the selected level.
-The Levels control appears only for transform views, and the Haar explanation only
-appears in Haar basis mode; fit-to-panel remains available for every image view.
+sample in a 2×2 viewport; you can open an image or generate a fast/slow sample.
+The four views initially show the original image, Haar coefficients, Haar basis
+contributions, and 5/3 coefficients. Click a pane to select it; the highlighted
+pane is the target of the configuration controls. Each pane keeps its own view
+mode, transform level, zoom, and pan. The Levels control appears only for transform
+views, and the Haar explanation only appears in Haar basis mode. Scroll over an
+image to zoom and drag to pan, even when the whole image fits in its pane. Use the
+Center button to recenter and fit the selected view.
+Video analysis currently shows a placeholder until temporal workflows are
+implemented.
 Changing levels preserves the preview dimensions and uses a consistent contrast
 scale, so level changes do not cause automatic zoom or brightness shifts.
 

@@ -3,10 +3,10 @@ import os
 import numpy as np
 import pytest
 from PIL import Image as PILImage
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QComboBox,
     QDockWidget,
     QLabel,
@@ -30,7 +30,7 @@ def test_main_window_has_banner_side_panels_and_visible_sample(application):
     banner_title = window.findChild(QLabel, "bannerTitle")
     image_button = window.findChild(QPushButton, "imageAnalysisButton")
     video_button = window.findChild(QPushButton, "videoAnalysisButton")
-    preview = window.findChild(ImagePreview, "imagePreview")
+    previews = window.findChildren(ImagePreview, "imagePreview")
     source_dock = window.findChild(QDockWidget, "inputDock")
     settings_dock = window.findChild(QDockWidget, "configurationDock")
 
@@ -42,12 +42,45 @@ def test_main_window_has_banner_side_panels_and_visible_sample(application):
     assert image_button.isChecked()
     assert video_button is not None
     assert video_button.text() == "Video analysis"
-    assert preview is not None
-    assert not preview.pixmap().isNull()
+    assert len(previews) == 4
+    assert all(not preview.image_pixmap.isNull() for preview in previews)
     assert source_dock is not None
     assert settings_dock is not None
     assert window.dockWidgetArea(source_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert window.dockWidgetArea(settings_dock) == Qt.DockWidgetArea.RightDockWidgetArea
+
+    window.close()
+
+
+def test_selecting_view_changes_configuration_target(application):
+    window = MainWindow()
+    assert window._view_modes == ["original", "haar", "haar-basis", "5/3"]
+    assert window._selected_view_index == 0
+    assert window.preview_panes[0].property("selected")
+    assert not window.preview_panes[1].property("selected")
+
+    window.image_previews[2].selected.emit()
+    assert window._selected_view_index == 2
+    assert window.preview_mode.currentData() == "haar-basis"
+    assert not window.levels.isHidden()
+    assert not window.configuration_note.isHidden()
+    assert window.preview_panes[2].property("selected")
+    assert not window.preview_panes[0].property("selected")
+
+    window.preview_mode.setCurrentIndex(
+        window.preview_mode.findData("5/3"),
+    )
+    window.levels.setValue(3)
+    assert window._view_modes[2] == "5/3"
+    assert window._view_levels[2] == 3
+    assert window._view_modes[1] == "haar"
+    assert window._view_levels[1] == 1
+
+    window.image_previews[1].selected.emit()
+    assert window._selected_view_index == 1
+    assert window.preview_mode.currentData() == "haar"
+    assert window.levels.value() == 1
+    assert window.configuration_note.isHidden()
 
     window.close()
 
@@ -114,16 +147,16 @@ def test_settings_are_visible_only_for_relevant_preview_modes(application):
     window = MainWindow()
     levels = window.findChild(QSpinBox, "transformLevels")
     preview_mode = window.findChild(QComboBox, "previewMode")
-    fit_checkbox = window.findChild(QCheckBox, "fitImageCheckbox")
+    center_button = window.findChild(QPushButton, "centerImageButton")
     note = window.findChild(QLabel, "configurationNote")
 
     assert levels is not None
     assert preview_mode is not None
-    assert fit_checkbox is not None
+    assert center_button is not None
     assert note is not None
     assert levels.isHidden()
     assert note.isHidden()
-    assert not fit_checkbox.isHidden()
+    assert not center_button.isHidden()
 
     preview_mode.setCurrentIndex(preview_mode.findData("haar-basis"))
     assert not levels.isHidden()
@@ -136,7 +169,7 @@ def test_settings_are_visible_only_for_relevant_preview_modes(application):
     preview_mode.setCurrentIndex(preview_mode.findData("original"))
     assert levels.isHidden()
     assert note.isHidden()
-    assert not fit_checkbox.isHidden()
+    assert not center_button.isHidden()
 
     window.close()
 
@@ -156,15 +189,15 @@ def test_haar_basis_mode_renders_contributions_from_the_current_image(applicatio
 
     assert "Haar contributions from Slow detailed sample" in image_info.text()
     assert "Level 3" in image_info.text()
-    assert window._preview_pixmap.width() > 300
-    assert window._preview_pixmap.height() > 400
+    assert window._preview_pixmaps[0].width() > 300
+    assert window._preview_pixmaps[0].height() > 400
 
     dark_image = np.full((32, 32, 3), 40, dtype=np.uint8)
     window._set_source_image(dark_image, "Dark image")
-    dark_contribution = window._preview_pixmap.toImage().pixelColor(100, 154)
+    dark_contribution = window._preview_pixmaps[0].toImage().pixelColor(100, 154)
     bright_image = np.full((32, 32, 3), 200, dtype=np.uint8)
     window._set_source_image(bright_image, "Bright image")
-    bright_contribution = window._preview_pixmap.toImage().pixelColor(100, 154)
+    bright_contribution = window._preview_pixmaps[0].toImage().pixelColor(100, 154)
 
     assert "Bright image" in image_info.text()
     assert bright_contribution.red() > dark_contribution.red()
@@ -180,23 +213,23 @@ def test_image_scaling_is_stable_across_transform_levels(application):
     for mode in ("haar", "5/3"):
         preview_mode.setCurrentIndex(preview_mode.findData(mode))
         window.levels.setValue(1)
-        first_size = window._preview_pixmap.size()
+        first_size = window._preview_pixmaps[0].size()
         display_scale = window._coefficient_scale_cache[mode]
 
         window.levels.setValue(5)
 
-        assert window._preview_pixmap.size() == first_size
+        assert window._preview_pixmaps[0].size() == first_size
         assert window._coefficient_scale_cache[mode] == display_scale
 
     preview_mode.setCurrentIndex(preview_mode.findData("haar-basis"))
     window.levels.setValue(1)
-    first_basis_size = window._preview_pixmap.size()
+    first_basis_size = window._preview_pixmaps[0].size()
     assert window._source_image is not None
     detail_scale = window._haar_detail_display_scale(window._source_image)
 
     window.levels.setValue(5)
 
-    assert window._preview_pixmap.size() == first_basis_size
+    assert window._preview_pixmaps[0].size() == first_basis_size
     assert window._haar_detail_display_scale(window._source_image) == detail_scale
 
     window.close()
@@ -212,19 +245,104 @@ def test_open_image_loads_it_into_the_center_preview(application, tmp_path):
 
     assert "source.png" in window.source_info.text()
     assert "32 × 24 pixels" in window.source_info.text()
-    assert not window.image_preview.pixmap().isNull()
+    assert all(not preview.image_pixmap.isNull() for preview in window.image_previews)
 
     window.close()
 
 
-def test_fit_checkbox_controls_preview_scrolling(application):
+def test_preview_zoom_pan_and_center_control(application):
     window = MainWindow()
-    fit_checkbox = window.findChild(QCheckBox, "fitImageCheckbox")
+    center_button = window.findChild(QPushButton, "centerImageButton")
 
-    assert fit_checkbox is not None
-    fit_checkbox.setChecked(False)
-    assert not window.preview_scroll.widgetResizable()
-    fit_checkbox.setChecked(True)
-    assert window.preview_scroll.widgetResizable()
+    assert center_button is not None
+
+    window.show()
+    application.processEvents()
+    preview = window.image_previews[0]
+    viewport = preview.viewport()
+    assert viewport is not None
+
+    def drag_preview() -> None:
+        drag_start = QPoint(
+            viewport.width() // 2,
+            viewport.height() // 2,
+        )
+        drag_end = drag_start - QPoint(40, 30)
+        QApplication.sendEvent(
+            viewport,
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(drag_start),
+                QPointF(viewport.mapToGlobal(drag_start)),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            viewport,
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(drag_end),
+                QPointF(viewport.mapToGlobal(drag_end)),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            viewport,
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(drag_end),
+                QPointF(viewport.mapToGlobal(drag_end)),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        application.processEvents()
+
+    initial_scale = preview.transform().m11()
+    initial_position = preview.image_position
+    drag_preview()
+    assert preview.image_position != initial_position
+    center_button.click()
+    assert preview.image_position == QPointF(0.0, 0.0)
+    assert preview.transform().m11() == initial_scale
+
+    wheel_event = QWheelEvent(
+        QPointF(120, 120),
+        QPointF(preview.mapToGlobal(QPoint(120, 120))),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    preview.wheelEvent(wheel_event)
+    preview.zoom_by(2.0)
+    zoomed_scale = preview.transform().m11()
+    assert zoomed_scale > initial_scale
+
+    window.preview_mode.setCurrentIndex(window.preview_mode.findData("haar"))
+    window.levels.setValue(2)
+    assert preview.transform().m11() == zoomed_scale
+
+    horizontal_scrollbar = preview.horizontalScrollBar()
+    vertical_scrollbar = preview.verticalScrollBar()
+    assert horizontal_scrollbar is not None
+    assert vertical_scrollbar is not None
+    assert horizontal_scrollbar.maximum() > 0
+    assert vertical_scrollbar.maximum() > 0
+    zoomed_position = preview.image_position
+    drag_preview()
+    assert preview.image_position != zoomed_position
+    center_button.click()
+    application.processEvents()
+
+    assert preview.transform().m11() == initial_scale
+    assert preview.image_position == QPointF(0.0, 0.0)
 
     window.close()

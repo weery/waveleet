@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
-from PyQt6.QtCore import QPoint, QRect, Qt
+from PyQt6.QtCore import QPoint, QPointF, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
@@ -23,12 +23,14 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QDockWidget,
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGraphicsPixmapItem,
+    QGraphicsScene,
+    QGraphicsView,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -37,7 +39,6 @@ from PyQt6.QtWidgets import (
     QMenuBar,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
@@ -50,48 +51,124 @@ from waveleet.spatial import dwt_2d, haar_2d, inverse_haar_2d
 from waveleet.synthetic import fast_motion_sequence, slow_detailed_sequence
 
 
-class ImagePreview(QLabel):
-    """Image display that can scale to the available preview area."""
+class ImagePreview(QGraphicsView):
+    """Image display that supports wheel zooming and drag panning."""
+
+    selected = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("imagePreview")
+        self._scene = QGraphicsScene(self)
+        self._pixmap_item = QGraphicsPixmapItem()
+        self._scene.addItem(self._pixmap_item)
+        self.setScene(self._scene)
+        self.setBackgroundBrush(QColor("#0b1120"))
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(240, 180)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,
         )
-        self.setText("Generate a sample or open an image")
-        self._source_pixmap = QPixmap()
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setTransformationAnchor(
+            QGraphicsView.ViewportAnchor.AnchorUnderMouse,
+        )
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self._fit_to_view = True
+        self._last_drag_position: QPoint | None = None
 
     def set_image(self, pixmap: QPixmap) -> None:
-        self._source_pixmap = pixmap
-        self._refresh_pixmap()
+        self._pixmap_item.setPixmap(pixmap)
+        self._scene.setSceneRect(self._pixmap_item.boundingRect())
+        if self._fit_to_view:
+            self._fit_image()
 
-    def set_fit_to_view(self, fit: bool) -> None:
-        self._fit_to_view = fit
-        if not fit and not self._source_pixmap.isNull():
-            self.resize(self._source_pixmap.size())
-        self._refresh_pixmap()
+    def reset_view(self) -> None:
+        self._fit_to_view = True
+        self._pixmap_item.setPos(0.0, 0.0)
+        self.resetTransform()
+        self._fit_image()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._refresh_pixmap()
+        if self._fit_to_view:
+            self._fit_image()
 
-    def _refresh_pixmap(self) -> None:
-        if self._source_pixmap.isNull():
+    def _fit_image(self) -> None:
+        if self._pixmap_item.pixmap().isNull():
             return
-        if self._fit_to_view and self.width() > 0 and self.height() > 0:
-            displayed = self._source_pixmap.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+        self.fitInView(
+            self._pixmap_item,
+            Qt.AspectRatioMode.KeepAspectRatio,
+        )
+
+    def zoom_by(self, factor: float) -> None:
+        if self._pixmap_item.pixmap().isNull():
+            return
+        current_scale = self.transform().m11()
+        target_scale = min(max(current_scale * factor, 0.05), 32.0)
+        scale_factor = target_scale / current_scale
+        self.scale(scale_factor, scale_factor)
+        self._fit_to_view = False
+
+    def center_image(self) -> None:
+        self.reset_view()
+
+    @property
+    def image_pixmap(self) -> QPixmap:
+        return self._pixmap_item.pixmap()
+
+    @property
+    def image_position(self) -> QPointF:
+        return self._pixmap_item.pos()
+
+    def mousePressEvent(self, event) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self._pixmap_item.pixmap().isNull()
+        ):
+            self.selected.emit()
+            self._last_drag_position = event.position().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._last_drag_position is not None:
+            current_position = event.position().toPoint()
+            scene_delta = self.mapToScene(
+                current_position,
+            ) - self.mapToScene(self._last_drag_position)
+            self._pixmap_item.moveBy(scene_delta.x(), scene_delta.y())
+            self._last_drag_position = current_position
+            self._fit_to_view = False
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._last_drag_position = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        if self._pixmap_item.pixmap().isNull():
+            super().wheelEvent(event)
+            return
+        if event.angleDelta().y() > 0:
+            self.zoom_by(1.25)
+            event.accept()
+        elif event.angleDelta().y() < 0:
+            self.zoom_by(0.8)
+            event.accept()
         else:
-            displayed = self._source_pixmap
-        super().setPixmap(displayed)
+            super().wheelEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -213,18 +290,6 @@ class MainWindow(QMainWindow):
                 color: #e5e7eb;
                 selection-background-color: #36577f;
             }
-            QCheckBox { spacing: 8px; color: #dbe4f0; }
-            QCheckBox::indicator {
-                width: 15px;
-                height: 15px;
-                background-color: #0d1523;
-                border: 1px solid #52647e;
-                border-radius: 3px;
-            }
-            QCheckBox::indicator:checked {
-                background-color: #4c83c3;
-                border-color: #79a9e3;
-            }
             QToolBar#applicationBanner {
                 background-color: #17233f;
                 border: 0;
@@ -240,9 +305,21 @@ class MainWindow(QMainWindow):
                 color: #cbd5e1;
                 font-size: 10px;
             }
-            QLabel#imagePreview {
+            QGraphicsView#imagePreview {
                 background-color: #0b1120;
-                color: #aab4c8;
+            }
+            QFrame#imagePreviewPane {
+                background-color: #111827;
+                border: 1px solid #2b3a50;
+                border-radius: 5px;
+            }
+            QFrame#imagePreviewPane[selected="true"] {
+                border: 2px solid #6ea8fe;
+            }
+            QLabel#previewPaneTitle {
+                background-color: #17233f;
+                color: #cbd5e1;
+                padding: 3px;
             }
             QLabel#imageInfo {
                 background-color: #17233f;
@@ -252,7 +329,6 @@ class MainWindow(QMainWindow):
             QLabel#sourceInfo, QLabel#configurationNote {
                 color: #94a3b8;
             }
-            QScrollArea { background-color: #0b1120; }
             QScrollBar:vertical, QScrollBar:horizontal {
                 background-color: #111827;
                 border: 0;
@@ -278,9 +354,16 @@ class MainWindow(QMainWindow):
 
         self._source_image: NDArray[np.uint8] | None = None
         self._source_name = ""
-        self._preview_pixmap = QPixmap()
         self._coefficient_scale_cache: dict[str, float] = {}
         self._haar_detail_scale_cache: float | None = None
+        self._view_modes = ["original", "haar", "haar-basis", "5/3"]
+        self._view_levels = [1, 1, 1, 1]
+        self._view_descriptions = [""] * 4
+        self._selected_view_index = 0
+        self.image_previews: list[ImagePreview] = []
+        self.preview_panes: list[QFrame] = []
+        self.preview_titles: list[QLabel] = []
+        self._preview_pixmaps: list[QPixmap] = [QPixmap() for _ in range(4)]
 
         self._create_menu()
         self._create_banner()
@@ -428,22 +511,47 @@ class MainWindow(QMainWindow):
         return button
 
     def _create_preview(self) -> None:
-        self.image_preview = ImagePreview()
-        self.preview_scroll = QScrollArea()
-        self.preview_scroll.setObjectName("previewScrollArea")
-        self.preview_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.preview_scroll.setWidget(self.image_preview)
-        self.preview_scroll.setWidgetResizable(True)
-
         self.image_info = QLabel()
         self.image_info.setObjectName("imageInfo")
         self.image_info.setWordWrap(True)
 
         preview_content = QWidget()
+        preview_content.setObjectName("multiImagePreview")
         preview_layout = QVBoxLayout(preview_content)
-        preview_layout.setContentsMargins(0, 0, 0, 0)
-        preview_layout.setSpacing(0)
-        preview_layout.addWidget(self.preview_scroll, stretch=1)
+        preview_layout.setContentsMargins(8, 8, 8, 0)
+        preview_layout.setSpacing(6)
+
+        preview_grid = QGridLayout()
+        preview_grid.setObjectName("imagePreviewGrid")
+        preview_grid.setContentsMargins(0, 0, 0, 0)
+        preview_grid.setSpacing(8)
+        for index in range(4):
+            pane = QFrame()
+            pane.setObjectName("imagePreviewPane")
+            pane.setProperty("selected", index == self._selected_view_index)
+            pane_layout = QVBoxLayout(pane)
+            pane_layout.setContentsMargins(3, 3, 3, 3)
+            pane_layout.setSpacing(2)
+
+            title = QLabel()
+            title.setObjectName("previewPaneTitle")
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            pane_layout.addWidget(title)
+
+            preview = ImagePreview()
+            preview.setMinimumSize(120, 90)
+            preview.selected.connect(
+                lambda view_index=index: self._select_view(view_index)
+            )
+            pane_layout.addWidget(preview, stretch=1)
+
+            row, column = divmod(index, 2)
+            preview_grid.addWidget(pane, row, column)
+            self.preview_panes.append(pane)
+            self.preview_titles.append(title)
+            self.image_previews.append(preview)
+
+        preview_layout.addLayout(preview_grid, stretch=1)
         preview_layout.addWidget(self.image_info)
 
         self.analysis_pages = QStackedWidget()
@@ -515,23 +623,24 @@ class MainWindow(QMainWindow):
         self.preview_mode.addItem("Haar coefficients", "haar")
         self.preview_mode.addItem("Haar basis functions", "haar-basis")
         self.preview_mode.addItem("5/3 coefficients", "5/3")
-        self.preview_mode.currentIndexChanged.connect(self._refresh_preview)
+        self.preview_mode.currentIndexChanged.connect(
+            self._change_selected_view_mode,
+        )
         transform_form.addRow("View", self.preview_mode)
 
         self.levels = QSpinBox()
         self.levels.setObjectName("transformLevels")
         self.levels.setRange(1, 5)
         self.levels.setValue(1)
-        self.levels.valueChanged.connect(self._refresh_preview)
+        self.levels.valueChanged.connect(self._change_selected_view_level)
         transform_form.addRow("Levels", self.levels)
         self.transform_form = transform_form
         layout.addWidget(transform_group)
 
-        self.fit_checkbox = QCheckBox("Fit image to panel")
-        self.fit_checkbox.setObjectName("fitImageCheckbox")
-        self.fit_checkbox.setChecked(True)
-        self.fit_checkbox.toggled.connect(self._set_fit_to_view)
-        layout.addWidget(self.fit_checkbox)
+        self.center_button = QPushButton("Center")
+        self.center_button.setObjectName("centerImageButton")
+        self.center_button.clicked.connect(self._center_selected_view)
+        layout.addWidget(self.center_button)
 
         self.configuration_note = QLabel(
             "Haar basis view shows contributions from the current image. "
@@ -547,10 +656,7 @@ class MainWindow(QMainWindow):
             Qt.DockWidgetArea.RightDockWidgetArea,
             self.settings_dock,
         )
-
-    def _set_fit_to_view(self, fit: bool) -> None:
-        self.preview_scroll.setWidgetResizable(fit)
-        self.image_preview.set_fit_to_view(fit)
+        self._update_settings_visibility()
 
     def _show_image_analysis(self) -> None:
         self.analysis_pages.setCurrentIndex(0)
@@ -623,52 +729,91 @@ class MainWindow(QMainWindow):
         self._source_name = name
         self._coefficient_scale_cache.clear()
         self._haar_detail_scale_cache = None
+        for preview in self.image_previews:
+            preview.reset_view()
         self.source_info.setText(
             f"{name}\n{image.shape[1]} × {image.shape[0]} pixels · RGB"
         )
-        self._refresh_preview()
+        self._refresh_all_previews()
 
-    def _refresh_preview(self, *_args: object) -> None:
+    def _change_selected_view_mode(self, *_args: object) -> None:
         mode = self.preview_mode.currentData()
+        if mode is None:
+            return
+        self._view_modes[self._selected_view_index] = str(mode)
+        self._update_settings_visibility()
+        self._refresh_preview(self._selected_view_index)
+
+    def _change_selected_view_level(self, level: int) -> None:
+        self._view_levels[self._selected_view_index] = level
+        self._refresh_preview(self._selected_view_index)
+
+    def _select_view(self, index: int) -> None:
+        self._selected_view_index = index
+        for pane_index, pane in enumerate(self.preview_panes):
+            pane.setProperty("selected", pane_index == index)
+            pane.style().unpolish(pane)
+            pane.style().polish(pane)
+
+        mode_signals_blocked = self.preview_mode.blockSignals(True)
+        level_signals_blocked = self.levels.blockSignals(True)
+        self.preview_mode.setCurrentIndex(
+            self.preview_mode.findData(self._view_modes[index]),
+        )
+        self.levels.setValue(self._view_levels[index])
+        self.preview_mode.blockSignals(mode_signals_blocked)
+        self.levels.blockSignals(level_signals_blocked)
+        self._update_settings_visibility()
+        self.image_info.setText(self._view_descriptions[index])
+
+    def _update_settings_visibility(self) -> None:
+        mode = self._view_modes[self._selected_view_index]
         self.transform_form.setRowVisible(
             self.levels,
             mode in {"haar", "haar-basis", "5/3"},
         )
         self.configuration_note.setVisible(mode == "haar-basis")
 
+    def _center_selected_view(self) -> None:
+        self.image_previews[self._selected_view_index].center_image()
+
+    def _refresh_all_previews(self) -> None:
+        for index in range(len(self.image_previews)):
+            self._refresh_preview(index)
+
+    def _refresh_preview(self, index: int) -> None:
         if self._source_image is None:
             return
 
+        preview = self.image_previews[index]
+        mode = self._view_modes[index]
+        level = self._view_levels[index]
         if mode == "original":
             displayed_image = self._source_image
             preview_description = "Original image"
         elif mode == "haar-basis":
             basis_preview = self._haar_basis_pixmap(
                 self._source_image,
-                self.levels.value(),
+                level,
             )
             if basis_preview is None:
-                self._preview_pixmap = self._pixmap_from_rgb(self._source_image)
-                self.image_preview.set_image(self._preview_pixmap)
-                self.image_info.setText(
+                pixmap = self._pixmap_from_rgb(self._source_image)
+                preview_description = (
                     f"{self._source_name}  |  Image is too small for a Haar "
-                    "decomposition at this level"
+                    f"decomposition at level {level}"
                 )
-                return
-
-            self._preview_pixmap, actual_level = basis_preview
-            self.image_preview.set_image(self._preview_pixmap)
-            self.image_info.setText(
-                f"Haar contributions from {self._source_name}  |  "
-                f"Level {actual_level}  |  Blue: positive detail  ·  "
-                "Orange: negative detail"
-            )
-            return
+            else:
+                pixmap, actual_level = basis_preview
+                preview_description = (
+                    f"Haar contributions from {self._source_name}  |  "
+                    f"Level {actual_level}  |  Blue: positive detail  ·  "
+                    "Orange: negative detail"
+                )
         else:
             grayscale = self._source_image.astype(np.float64).mean(axis=2)
             coefficients = dwt_2d(
                 grayscale,
-                levels=self.levels.value(),
+                levels=level,
                 wavelet=str(mode),
             )
             scale = self._coefficient_display_scale(str(mode), grayscale)
@@ -687,15 +832,24 @@ class MainWindow(QMainWindow):
             displayed_image = np.repeat(coefficient_image[:, :, None], 3, axis=2)
             preview_description = (
                 f"{'Haar' if mode == 'haar' else '5/3'} coefficients · "
-                f"{self.levels.value()} levels"
+                f"{level} levels"
             )
+            pixmap = self._pixmap_from_rgb(displayed_image)
 
-        self._preview_pixmap = self._pixmap_from_rgb(displayed_image)
-        self.image_preview.set_image(self._preview_pixmap)
-        self.image_info.setText(
-            f"{self._source_name}  |  {preview_description}  |  "
-            f"{self._source_image.shape[1]} × {self._source_image.shape[0]} px"
+        if mode == "original":
+            pixmap = self._pixmap_from_rgb(displayed_image)
+        self._preview_pixmaps[index] = pixmap
+        preview.set_image(pixmap)
+        mode_label = self.preview_mode.itemText(
+            self.preview_mode.findData(mode),
         )
+        level_description = f" · Level {level}" if mode != "original" else ""
+        self.preview_titles[index].setText(
+            f"View {index + 1} · {mode_label}{level_description}"
+        )
+        self._view_descriptions[index] = preview_description
+        if index == self._selected_view_index:
+            self.image_info.setText(preview_description)
 
     def _haar_basis_pixmap(
         self,
