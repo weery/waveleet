@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
-from PyQt6.QtCore import QPoint, QPointF, QRect, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
@@ -18,10 +19,12 @@ from PyQt6.QtGui import (
     QFont,
     QFontDatabase,
     QImage,
+    QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
+    QResizeEvent,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -45,6 +48,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QSplitter,
     QStackedWidget,
     QToolBar,
     QVBoxLayout,
@@ -55,8 +59,88 @@ from waveleet.spatial import dwt_2d, haar_2d, inverse_haar_2d
 from waveleet.synthetic import fast_motion_sequence, slow_detailed_sequence
 
 
+class _PreviewContent(QWidget):
+    resized = pyqtSignal(arguments=[])
+
+    def resizeEvent(self, event: QResizeEvent | None) -> None:
+        super().resizeEvent(event)
+        self.resized.emit()
+
+
+class _ViewportCenterHandle(QFrame):
+    dragged = pyqtSignal(int, int, arguments=["delta_x", "delta_y"])
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("viewportCenterHandle")
+        self.setFixedSize(16, 16)
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.setToolTip("Drag to resize all four viewports")
+        self._last_global_position: QPoint | None = None
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+        if event is None:
+            super().mousePressEvent(event)
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._last_global_position = event.globalPosition().toPoint()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:
+        if event is None:
+            super().mouseMoveEvent(event)
+            return
+        if self._last_global_position is None:
+            super().mouseMoveEvent(event)
+            return
+
+        global_position = event.globalPosition().toPoint()
+        delta = global_position - self._last_global_position
+        self._last_global_position = global_position
+        if not delta.isNull():
+            self.dragged.emit(delta.x(), delta.y())
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
+        if event is None:
+            super().mouseReleaseEvent(event)
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._last_global_position = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+@dataclass(frozen=True)
+class _HaarPaintTarget:
+    x: float
+    y: float
+    band_index: int | None
+    radius_x: float
+    radius_y: float
+    level: int
+
+
+@dataclass
+class _HaarPaintStroke:
+    source_image: NDArray[np.uint8]
+    grayscale: NDArray[np.float64]
+    coefficients: NDArray[np.float64]
+    weights: NDArray[np.float64]
+    accumulation: NDArray[np.float64]
+    level: int
+    direction: float
+    strength: float
+    baseline_coefficients: NDArray[np.float64] | None
+    last_position: tuple[float, float] | None = None
+    last_band: int | None = None
+
+
 class ImagePreview(QGraphicsView):
-    """Image display that supports wheel zooming and drag panning."""
+    """Image display that supports wheel zooming and middle-button panning."""
 
     selected = pyqtSignal(arguments=[])
     _brush_cursor: QCursor | None = None
@@ -86,9 +170,18 @@ class ImagePreview(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self._fit_to_view = True
         self._last_drag_position: QPoint | None = None
-        self._paint_handler: Callable[[QPointF, bool], None] | None = None
+        self._paint_handler: (
+            Callable[[QPointF, bool, Qt.MouseButton, bool], None] | None
+        ) = None
         self._painting_tool: str | None = None
+        self._right_button_paints = False
+        self._continuous_paint = False
+        self._painting_button: Qt.MouseButton | None = None
         self._painting_in_progress = False
+        self._last_paint_scene_position: QPointF | None = None
+        self._paint_timer = QTimer(self)
+        self._paint_timer.setInterval(100)
+        self._paint_timer.timeout.connect(self._repeat_paint)
 
     def set_image(self, pixmap: QPixmap) -> None:
         self._pixmap_item.setPixmap(pixmap)
@@ -129,12 +222,22 @@ class ImagePreview(QGraphicsView):
 
     def set_paint_handler(
         self,
-        handler: Callable[[QPointF, bool], None],
+        handler: Callable[[QPointF, bool, Qt.MouseButton, bool], None],
     ) -> None:
         self._paint_handler = handler
 
-    def set_painting_tool(self, tool: str | None) -> None:
+    def set_painting_tool(
+        self,
+        tool: str | None,
+        *,
+        right_button_paints: bool = False,
+        continuous_paint: bool = False,
+    ) -> None:
         self._painting_tool = tool
+        self._right_button_paints = right_button_paints and tool == "brush"
+        self._continuous_paint = continuous_paint and tool in {"brush", "eraser"}
+        if not self._continuous_paint:
+            self._paint_timer.stop()
         if tool == "brush":
             self.setCursor(self._brush_tool_cursor())
         elif tool == "eraser":
@@ -213,29 +316,46 @@ class ImagePreview(QGraphicsView):
 
     def mousePressEvent(self, event) -> None:
         if (
-            event.button() == Qt.MouseButton.LeftButton
+            event.button() == Qt.MouseButton.MiddleButton
             and not self._pixmap_item.pixmap().isNull()
         ):
+            self.selected.emit()
+            self._last_drag_position = event.position().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+
+        left_button = event.button() == Qt.MouseButton.LeftButton
+        right_button_paints = (
+            event.button() == Qt.MouseButton.RightButton
+            and self._right_button_paints
+            and self._paint_handler is not None
+        )
+        if (
+            left_button or right_button_paints
+        ) and not self._pixmap_item.pixmap().isNull():
             self.selected.emit()
             if (
                 self._painting_tool in {"brush", "eraser"}
                 and self._paint_handler is not None
             ):
                 self._painting_in_progress = True
-                self._paint_handler(self.mapToScene(event.position().toPoint()), True)
+                self._painting_button = event.button()
+                scene_position = self.mapToScene(event.position().toPoint())
+                self._last_paint_scene_position = scene_position
+                self._paint_handler(
+                    scene_position,
+                    True,
+                    event.button(),
+                    False,
+                )
+                if self._continuous_paint:
+                    self._paint_timer.start()
                 event.accept()
                 return
-            self._last_drag_position = event.position().toPoint()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
-            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        if self._painting_in_progress and self._paint_handler is not None:
-            self._paint_handler(self.mapToScene(event.position().toPoint()), False)
-            event.accept()
-            return
         if self._last_drag_position is not None:
             current_position = event.position().toPoint()
             scene_delta = self.mapToScene(
@@ -246,16 +366,75 @@ class ImagePreview(QGraphicsView):
             self._fit_to_view = False
             event.accept()
             return
+        if (
+            self._painting_in_progress
+            and self._paint_handler is not None
+            and self._painting_button is not None
+        ):
+            scene_position = self.mapToScene(event.position().toPoint())
+            self._last_paint_scene_position = scene_position
+            self._paint_handler(
+                scene_position,
+                False,
+                self._painting_button,
+                False,
+            )
+            event.accept()
+            return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._painting_in_progress = False
+        if (
+            event.button() == Qt.MouseButton.MiddleButton
+            and self._last_drag_position is not None
+        ):
             self._last_drag_position = None
-            self.set_painting_tool(self._painting_tool)
+            self.set_painting_tool(
+                self._painting_tool,
+                right_button_paints=self._right_button_paints,
+                continuous_paint=self._continuous_paint,
+            )
+            event.accept()
+            return
+        if self._painting_in_progress and event.button() == self._painting_button:
+            self._paint_timer.stop()
+            self._painting_in_progress = False
+            self._painting_button = None
+            self._last_paint_scene_position = None
+            self._last_drag_position = None
+            self.set_painting_tool(
+                self._painting_tool,
+                right_button_paints=self._right_button_paints,
+                continuous_paint=self._continuous_paint,
+            )
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._last_drag_position = None
+            self.set_painting_tool(
+                self._painting_tool,
+                right_button_paints=self._right_button_paints,
+                continuous_paint=self._continuous_paint,
+            )
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def _repeat_paint(self) -> None:
+        if (
+            not self._painting_in_progress
+            or not self._continuous_paint
+            or self._painting_button is None
+            or self._last_paint_scene_position is None
+            or self._paint_handler is None
+        ):
+            return
+        self._paint_handler(
+            self._last_paint_scene_position,
+            False,
+            self._painting_button,
+            True,
+        )
 
     def wheelEvent(self, event) -> None:
         if self._pixmap_item.pixmap().isNull():
@@ -273,6 +452,12 @@ class ImagePreview(QGraphicsView):
 
 class MainWindow(QMainWindow):
     """Waveleet image and transform-preview workbench."""
+
+    _haar_basis_tile_size = 160
+    _haar_basis_margin = 20
+    _haar_basis_gap = 18
+    _haar_basis_title_height = 36
+    _haar_basis_caption_height = 28
 
     def __init__(self) -> None:
         super().__init__()
@@ -408,13 +593,33 @@ class MainWindow(QMainWindow):
             QGraphicsView#imagePreview {
                 background-color: #0b1120;
             }
+            QSplitter::handle {
+                background-color: #2b3a50;
+            }
+            QSplitter::handle:horizontal {
+                width: 8px;
+            }
+            QSplitter::handle:vertical {
+                height: 8px;
+            }
+            QSplitter::handle:hover {
+                background-color: #6ea8fe;
+            }
+            QFrame#viewportCenterHandle {
+                background-color: #6ea8fe;
+                border: 1px solid #e4eaf5;
+                border-radius: 4px;
+            }
+            QFrame#viewportCenterHandle:hover {
+                background-color: #8bb9ff;
+            }
             QFrame#imagePreviewPane {
                 background-color: #111827;
                 border: 1px solid #2b3a50;
                 border-radius: 5px;
             }
             QFrame#imagePreviewPane[selected="true"] {
-                border: 2px solid #6ea8fe;
+                border: 1px solid #6ea8fe;
             }
             QLabel#previewPaneTitle {
                 background-color: #17233f;
@@ -463,6 +668,7 @@ class MainWindow(QMainWindow):
         self._base_image: NDArray[np.uint8] | None = None
         self._undo_images: list[NDArray[np.uint8]] = []
         self._stroke_last_point: QPointF | None = None
+        self._haar_paint_stroke: _HaarPaintStroke | None = None
         self._brush_color = QColor("#ff4040")
         self.image_previews: list[ImagePreview] = []
         self.preview_panes: list[QFrame] = []
@@ -619,56 +825,94 @@ class MainWindow(QMainWindow):
         self.image_info.setObjectName("imageInfo")
         self.image_info.setWordWrap(True)
 
-        preview_content = QWidget()
+        preview_content = _PreviewContent()
         preview_content.setObjectName("multiImagePreview")
+        self.preview_content = preview_content
         preview_layout = QVBoxLayout(preview_content)
         preview_layout.setContentsMargins(8, 8, 8, 0)
         preview_layout.setSpacing(6)
 
-        preview_grid = QGridLayout()
-        preview_grid.setObjectName("imagePreviewGrid")
-        preview_grid.setContentsMargins(0, 0, 0, 0)
-        preview_grid.setSpacing(8)
-        for index in range(4):
-            pane = QFrame()
-            pane.setObjectName("imagePreviewPane")
-            pane.setProperty("selected", index == self._selected_view_index)
-            pane_layout = QVBoxLayout(pane)
-            pane_layout.setContentsMargins(3, 3, 3, 3)
-            pane_layout.setSpacing(2)
+        self.preview_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.preview_splitter.setObjectName("imagePreviewSplitter")
+        self.preview_splitter.setChildrenCollapsible(False)
+        self.preview_splitter.setHandleWidth(8)
+        self.preview_rows: list[QSplitter] = []
+        for row_index in range(2):
+            row_splitter = QSplitter(Qt.Orientation.Horizontal)
+            row_splitter.setObjectName(f"imagePreviewRow{row_index + 1}")
+            row_splitter.setChildrenCollapsible(False)
+            row_splitter.setHandleWidth(8)
+            for column_index in range(2):
+                index = row_index * 2 + column_index
+                pane = QFrame()
+                pane.setObjectName("imagePreviewPane")
+                pane.setProperty("selected", index == self._selected_view_index)
+                pane_layout = QVBoxLayout(pane)
+                pane_layout.setContentsMargins(3, 3, 3, 3)
+                pane_layout.setSpacing(2)
 
-            title = QLabel()
-            title.setObjectName("previewPaneTitle")
-            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            pane_layout.addWidget(title)
+                title = QLabel()
+                title.setObjectName("previewPaneTitle")
+                title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                pane_layout.addWidget(title)
 
-            preview = ImagePreview()
-            preview.setMinimumSize(120, 90)
-            preview.selected.connect(
-                lambda view_index=index: self._select_view(view_index)
-            )
-            preview.set_paint_handler(
-                lambda position, is_start, view_index=index: self._paint_at(
-                    view_index,
-                    position,
-                    is_start,
+                preview = ImagePreview()
+                preview.setMinimumSize(120, 90)
+                preview.selected.connect(
+                    lambda view_index=index: self._select_view(view_index)
+                )
+                preview.set_paint_handler(
+                    lambda position, is_start, button, is_repeat, view_index=index: (
+                        self._paint_at(
+                            view_index,
+                            position,
+                            is_start,
+                            button,
+                            is_repeat,
+                        )
+                    )
+                )
+                pane_layout.addWidget(preview, stretch=1)
+
+                row_splitter.addWidget(pane)
+                self.preview_panes.append(pane)
+                self.preview_titles.append(title)
+                self.image_previews.append(preview)
+
+            row_splitter.setStretchFactor(0, 1)
+            row_splitter.setStretchFactor(1, 1)
+            row_splitter.setSizes([1, 1])
+            self.preview_splitter.addWidget(row_splitter)
+            self.preview_rows.append(row_splitter)
+            row_splitter.splitterMoved.connect(
+                lambda _position, _index, source=row_splitter: (
+                    self._on_preview_row_moved(source)
                 )
             )
-            pane_layout.addWidget(preview, stretch=1)
 
-            row, column = divmod(index, 2)
-            preview_grid.addWidget(pane, row, column)
-            self.preview_panes.append(pane)
-            self.preview_titles.append(title)
-            self.image_previews.append(preview)
-
-        preview_layout.addLayout(preview_grid, stretch=1)
+        self.preview_splitter.setStretchFactor(0, 1)
+        self.preview_splitter.setStretchFactor(1, 1)
+        self.preview_splitter.setSizes([1, 1])
+        self.preview_splitter.splitterMoved.connect(
+            lambda _position, _index: self._position_preview_center_handle()
+        )
+        preview_layout.addWidget(self.preview_splitter, stretch=1)
         preview_layout.addWidget(self.image_info)
+
+        self.preview_center_handle = _ViewportCenterHandle(preview_content)
+        self.preview_center_handle.dragged.connect(self._move_preview_center)
+        preview_content.resized.connect(
+            lambda: QTimer.singleShot(
+                0,
+                self._position_preview_center_handle,
+            )
+        )
 
         self.analysis_pages = QStackedWidget()
         self.analysis_pages.setObjectName("analysisPages")
         self.analysis_pages.addWidget(preview_content)
         self.setCentralWidget(self.analysis_pages)
+        QTimer.singleShot(0, self._position_preview_center_handle)
 
     def _create_source_panel(self) -> None:
         panel = QWidget()
@@ -752,7 +996,6 @@ class MainWindow(QMainWindow):
         paint_form = QFormLayout(self.paint_group)
         self.paint_tool = QComboBox()
         self.paint_tool.setObjectName("paintTool")
-        self.paint_tool.addItem("Pan", "pan")
         self.paint_tool.addItem("Brush", "brush")
         self.paint_tool.addItem("Eraser", "eraser")
         self.paint_tool.currentIndexChanged.connect(self._sync_painting)
@@ -778,6 +1021,13 @@ class MainWindow(QMainWindow):
         self.undo_button.clicked.connect(self._undo_paint)
         painting_actions_layout.addWidget(self.undo_button)
         paint_form.addRow(painting_actions)
+        self.haar_paint_note = QLabel(
+            "Brush: left click raises · right click lowers\n"
+            "Eraser restores the loaded image's coefficients."
+        )
+        self.haar_paint_note.setObjectName("haarPaintingNote")
+        self.haar_paint_note.setWordWrap(True)
+        paint_form.addRow(self.haar_paint_note)
         layout.addWidget(self.paint_group)
 
         self.center_button = QPushButton("Center")
@@ -798,9 +1048,6 @@ class MainWindow(QMainWindow):
         self.addDockWidget(
             Qt.DockWidgetArea.RightDockWidgetArea,
             self.settings_dock,
-        )
-        self.paint_group.setVisible(
-            self._view_modes[self._selected_view_index] == "original",
         )
         self._update_settings_visibility()
 
@@ -879,6 +1126,7 @@ class MainWindow(QMainWindow):
         self._undo_images.clear()
         self.undo_button.setEnabled(False)
         self._stroke_last_point = None
+        self._haar_paint_stroke = None
         for preview in self.image_previews:
             preview.reset_view()
         self.source_info.setText(
@@ -904,9 +1152,10 @@ class MainWindow(QMainWindow):
         for pane_index, pane in enumerate(self.preview_panes):
             selected = pane_index == index
             pane.setProperty("selected", selected)
-            border = "2px solid #6ea8fe" if selected else "1px solid #2b3a50"
+            border_color = "#6ea8fe" if selected else "#2b3a50"
             pane.setStyleSheet(
-                f"QFrame#imagePreviewPane {{ border: {border}; border-radius: 5px; }}"
+                "QFrame#imagePreviewPane { "
+                f"border: 1px solid {border_color}; border-radius: 5px; }}"
             )
 
         mode_signals_blocked = self.preview_mode.blockSignals(True)
@@ -921,22 +1170,78 @@ class MainWindow(QMainWindow):
         self._sync_painting()
         self.image_info.setText(self._view_descriptions[index])
 
+    def _sync_preview_columns(self, source: QSplitter) -> None:
+        sizes = source.sizes()
+        for row_splitter in self.preview_rows:
+            if row_splitter is not source and row_splitter.sizes() != sizes:
+                row_splitter.setSizes(sizes)
+
+    def _on_preview_row_moved(self, source: QSplitter) -> None:
+        self._sync_preview_columns(source)
+        self._position_preview_center_handle()
+
+    def _move_preview_center(self, delta_x: int, delta_y: int) -> None:
+        self._adjust_splitter(self.preview_rows[0], delta_x)
+        self._sync_preview_columns(self.preview_rows[0])
+        self._adjust_splitter(self.preview_splitter, delta_y)
+        self._position_preview_center_handle()
+
+    def _adjust_splitter(self, splitter: QSplitter, delta: int) -> None:
+        sizes = splitter.sizes()
+        if len(sizes) != 2:
+            return
+        first_size, second_size = sizes
+        splitter.setSizes(
+            [
+                max(1, first_size + delta),
+                max(1, second_size - delta),
+            ]
+        )
+
+    def _position_preview_center_handle(self) -> None:
+        if not self.preview_rows:
+            return
+        row_handle = self.preview_rows[0].handle(1)
+        center_handle = self.preview_splitter.handle(1)
+        if row_handle is None or center_handle is None:
+            return
+        row_center = row_handle.mapTo(
+            self.preview_content,
+            row_handle.rect().center(),
+        )
+        center_position = center_handle.mapTo(
+            self.preview_content,
+            center_handle.rect().center(),
+        )
+        handle = self.preview_center_handle
+        handle.move(
+            row_center.x() - handle.width() // 2,
+            center_position.y() - handle.height() // 2,
+        )
+        handle.raise_()
+
     def _update_settings_visibility(self) -> None:
         mode = self._view_modes[self._selected_view_index]
+        haar_mode = mode in {"haar", "haar-basis"}
         self.transform_form.setRowVisible(
             self.levels,
             mode in {"haar", "haar-basis", "5/3"},
         )
         self.configuration_note.setVisible(mode == "haar-basis")
-        self.paint_group.setVisible(mode == "original")
+        self.paint_group.setVisible(mode == "original" or haar_mode)
+        self.brush_color_button.setVisible(mode == "original")
+        self.haar_paint_note.setVisible(haar_mode)
 
     def _sync_painting(self, *_args: object) -> None:
         tool = self.paint_tool.currentData()
         for index, preview in enumerate(self.image_previews):
+            mode = self._view_modes[index]
+            haar_mode = mode in {"haar", "haar-basis"}
+            painting_enabled = mode == "original" or haar_mode
             preview.set_painting_tool(
-                str(tool)
-                if self._view_modes[index] == "original" and tool in {"brush", "eraser"}
-                else None
+                str(tool) if painting_enabled and tool in {"brush", "eraser"} else None,
+                right_button_paints=haar_mode and tool == "brush",
+                continuous_paint=haar_mode and tool in {"brush", "eraser"},
             )
 
     def _center_selected_view(self) -> None:
@@ -956,6 +1261,7 @@ class MainWindow(QMainWindow):
         if not self._undo_images:
             return
         self._source_image = self._undo_images.pop()
+        self._haar_paint_stroke = None
         self.undo_button.setEnabled(bool(self._undo_images))
         self._refresh_all_previews()
 
@@ -964,10 +1270,22 @@ class MainWindow(QMainWindow):
         view_index: int,
         scene_position: QPointF,
         is_start: bool,
+        button: Qt.MouseButton,
+        is_repeat: bool,
     ) -> None:
         if self._source_image is None or self._base_image is None:
             return
-        if self._view_modes[view_index] != "original":
+        mode = self._view_modes[view_index]
+        if mode in {"haar", "haar-basis"}:
+            self._paint_haar_at(
+                view_index,
+                scene_position,
+                is_start,
+                button,
+                is_repeat,
+            )
+            return
+        if mode != "original" or button != Qt.MouseButton.LeftButton:
             return
 
         image_position = self.image_previews[view_index].image_position
@@ -994,6 +1312,263 @@ class MainWindow(QMainWindow):
         self._paint_segment(start, image_position_on_source)
         self._stroke_last_point = image_position_on_source
         self._refresh_all_previews()
+
+    def _paint_haar_at(
+        self,
+        view_index: int,
+        scene_position: QPointF,
+        is_start: bool,
+        button: Qt.MouseButton,
+        is_repeat: bool,
+    ) -> None:
+        target = self._haar_paint_target(view_index, scene_position)
+        if is_start:
+            self._haar_paint_stroke = None
+            if target is None or self._source_image is None or self._base_image is None:
+                return
+
+            source_image = self._source_image.copy()
+            grayscale = source_image.astype(np.float64).mean(axis=2)
+            coefficients = haar_2d(grayscale.copy(), levels=target.level)
+            tool = self.paint_tool.currentData()
+            baseline_coefficients = None
+            if tool == "eraser":
+                base_grayscale = self._base_image.astype(np.float64).mean(axis=2)
+                baseline_coefficients = haar_2d(
+                    base_grayscale,
+                    levels=target.level,
+                )
+            scale = self._coefficient_display_scale("haar", grayscale)
+            self._haar_paint_stroke = _HaarPaintStroke(
+                source_image=source_image,
+                grayscale=grayscale,
+                coefficients=coefficients,
+                weights=np.zeros_like(coefficients),
+                accumulation=np.zeros_like(coefficients),
+                level=target.level,
+                direction=(1.0 if button == Qt.MouseButton.LeftButton else -1.0),
+                strength=max(scale * 0.05, float(2**target.level)),
+                baseline_coefficients=baseline_coefficients,
+                last_position=(target.x, target.y),
+                last_band=target.band_index,
+            )
+            self._undo_images.append(source_image)
+            if len(self._undo_images) > 20:
+                self._undo_images.pop(0)
+            self.undo_button.setEnabled(True)
+            self._apply_haar_paint_segment(target, target)
+        else:
+            stroke = self._haar_paint_stroke
+            if stroke is None:
+                return
+            if target is None:
+                stroke.last_position = None
+                stroke.last_band = None
+                return
+            if target.level != stroke.level:
+                return
+            if (
+                stroke.last_position is not None
+                and stroke.last_band == target.band_index
+            ):
+                start = _HaarPaintTarget(
+                    *stroke.last_position,
+                    target.band_index,
+                    target.radius_x,
+                    target.radius_y,
+                    target.level,
+                )
+            else:
+                start = target
+            self._apply_haar_paint_segment(start, target, is_repeat)
+            stroke.last_position = (target.x, target.y)
+            stroke.last_band = target.band_index
+
+        self._refresh_all_previews()
+
+    def _haar_paint_target(
+        self,
+        view_index: int,
+        scene_position: QPointF,
+    ) -> _HaarPaintTarget | None:
+        if self._source_image is None:
+            return None
+        mode = self._view_modes[view_index]
+        if mode not in {"haar", "haar-basis"}:
+            return None
+
+        image_position = scene_position - self.image_previews[view_index].image_position
+        image_height, image_width = self._source_image.shape[:2]
+        level = self._view_levels[view_index]
+        radius = max(self.brush_size.value() / 2.0, 0.5)
+        if mode == "haar":
+            if not (
+                0.0 <= image_position.x() < image_width
+                and 0.0 <= image_position.y() < image_height
+            ):
+                return None
+            return _HaarPaintTarget(
+                image_position.x(),
+                image_position.y(),
+                None,
+                radius,
+                radius,
+                level,
+            )
+
+        active_sizes = self._haar_active_sizes(
+            image_height,
+            image_width,
+            level,
+        )
+        if not active_sizes:
+            return None
+        active_height, active_width = active_sizes[-1]
+        low_height = active_height // 2
+        low_width = active_width // 2
+        tile_size = self._haar_basis_tile_size
+        scaled_size = QSize(image_width, image_height).scaled(
+            tile_size,
+            tile_size,
+            Qt.AspectRatioMode.KeepAspectRatio,
+        )
+        for band_index in range(4):
+            row, column = divmod(band_index, 2)
+            x_origin = self._haar_basis_margin + column * (
+                tile_size + self._haar_basis_gap
+            )
+            y_origin = (
+                self._haar_basis_margin
+                + self._haar_basis_title_height
+                + self._haar_basis_gap
+                + row * (tile_size + self._haar_basis_caption_height)
+            )
+            tile_x = x_origin + (tile_size - scaled_size.width()) // 2
+            tile_y = y_origin + (tile_size - scaled_size.height()) // 2
+            local_x = image_position.x() - tile_x
+            local_y = image_position.y() - tile_y
+            if not (
+                0.0 <= local_x < scaled_size.width()
+                and 0.0 <= local_y < scaled_size.height()
+            ):
+                continue
+
+            image_x = local_x * image_width / scaled_size.width()
+            image_y = local_y * image_height / scaled_size.height()
+            coefficient_x = min(
+                int(image_x * low_width / image_width),
+                low_width - 1,
+            )
+            coefficient_y = min(
+                int(image_y * low_height / image_height),
+                low_height - 1,
+            )
+            radius_x = max(radius * low_width / scaled_size.width(), 0.5)
+            radius_y = max(radius * low_height / scaled_size.height(), 0.5)
+            return _HaarPaintTarget(
+                coefficient_x + column * low_width,
+                coefficient_y + row * low_height,
+                band_index,
+                radius_x,
+                radius_y,
+                len(active_sizes),
+            )
+        return None
+
+    def _apply_haar_paint_segment(
+        self,
+        start: _HaarPaintTarget,
+        end: _HaarPaintTarget,
+        is_repeat: bool = False,
+    ) -> None:
+        stroke = self._haar_paint_stroke
+        if stroke is None:
+            return
+
+        height, width = stroke.weights.shape
+        radius_x = max(end.radius_x, 0.5)
+        radius_y = max(end.radius_y, 0.5)
+        x_min = max(
+            0,
+            int(np.floor(min(start.x, end.x) - radius_x)),
+        )
+        x_max = min(
+            width,
+            int(np.ceil(max(start.x, end.x) + radius_x + 1)),
+        )
+        y_min = max(
+            0,
+            int(np.floor(min(start.y, end.y) - radius_y)),
+        )
+        y_max = min(
+            height,
+            int(np.ceil(max(start.y, end.y) + radius_y + 1)),
+        )
+
+        if end.band_index is not None:
+            active_sizes = self._haar_active_sizes(height, width, stroke.level)
+            if not active_sizes:
+                return
+            active_height, active_width = active_sizes[-1]
+            low_height = active_height // 2
+            low_width = active_width // 2
+            band_row, band_column = divmod(end.band_index, 2)
+            x_min = max(x_min, band_column * low_width)
+            x_max = min(x_max, (band_column + 1) * low_width)
+            y_min = max(y_min, band_row * low_height)
+            y_max = min(y_max, (band_row + 1) * low_height)
+        if x_min >= x_max or y_min >= y_max:
+            return
+
+        grid_y, grid_x = np.ogrid[y_min:y_max, x_min:x_max]
+        segment_x = (end.x - start.x) / radius_x
+        segment_y = (end.y - start.y) / radius_y
+        segment_length_squared = segment_x * segment_x + segment_y * segment_y
+        if segment_length_squared == 0.0:
+            nearest_x = start.x
+            nearest_y = start.y
+        else:
+            offset_x = (grid_x - start.x) / radius_x
+            offset_y = (grid_y - start.y) / radius_y
+            projection = np.clip(
+                (offset_x * segment_x + offset_y * segment_y) / segment_length_squared,
+                0.0,
+                1.0,
+            )
+            nearest_x = start.x + projection * (end.x - start.x)
+            nearest_y = start.y + projection * (end.y - start.y)
+
+        radius_squared = ((grid_x - nearest_x) / radius_x) ** 2 + (
+            (grid_y - nearest_y) / radius_y
+        ) ** 2
+        gaussian = np.where(radius_squared <= 1.0, np.exp(-2.0 * radius_squared), 0.0)
+        weights = stroke.weights[y_min:y_max, x_min:x_max]
+        if is_repeat:
+            accumulation = stroke.accumulation[y_min:y_max, x_min:x_max]
+            accumulation += gaussian
+        else:
+            np.maximum(weights, gaussian, out=weights)
+        total_weights = stroke.weights + stroke.accumulation
+
+        if stroke.baseline_coefficients is None:
+            coefficients = (
+                stroke.coefficients + stroke.direction * stroke.strength * total_weights
+            )
+        else:
+            coefficients = stroke.coefficients + (
+                stroke.baseline_coefficients - stroke.coefficients
+            ) * np.clip(total_weights, 0.0, 1.0)
+        reconstructed = inverse_haar_2d(
+            coefficients,
+            levels=stroke.level,
+            shape=(
+                stroke.grayscale.shape[0],
+                stroke.grayscale.shape[1],
+            ),
+        )
+        delta = reconstructed - stroke.grayscale
+        updated_image = stroke.source_image.astype(np.float64) + delta[:, :, None]
+        self._source_image = np.clip(np.rint(updated_image), 0, 255).astype(np.uint8)
 
     def _paint_segment(self, start: QPointF, end: QPointF) -> None:
         if self._source_image is None or self._base_image is None:
@@ -1106,6 +1681,22 @@ class MainWindow(QMainWindow):
         if index == self._selected_view_index:
             self.image_info.setText(preview_description)
 
+    @staticmethod
+    def _haar_active_sizes(
+        image_height: int,
+        image_width: int,
+        levels: int,
+    ) -> list[tuple[int, int]]:
+        active_sizes: list[tuple[int, int]] = []
+        height, width = image_height, image_width
+        for _ in range(levels):
+            if height < 2 or width < 2 or height % 2 or width % 2:
+                break
+            active_sizes.append((height, width))
+            height //= 2
+            width //= 2
+        return active_sizes
+
     def _haar_basis_pixmap(
         self,
         image: NDArray[np.uint8],
@@ -1113,15 +1704,7 @@ class MainWindow(QMainWindow):
     ) -> tuple[QPixmap, int] | None:
         image_height, image_width = image.shape[:2]
         image_shape = (image_height, image_width)
-        height = image_height + image_height % 2
-        width = image_width + image_width % 2
-        active_sizes: list[tuple[int, int]] = []
-        for _ in range(level):
-            if height < 2 or width < 2 or height % 2 or width % 2:
-                break
-            active_sizes.append((height, width))
-            height //= 2
-            width //= 2
+        active_sizes = self._haar_active_sizes(image_height, image_width, level)
         actual_level = len(active_sizes)
         if actual_level == 0:
             return None
@@ -1159,11 +1742,11 @@ class MainWindow(QMainWindow):
             ),
         )
 
-        tile_size = 160
-        margin = 20
-        gap = 18
-        title_height = 36
-        caption_height = 28
+        tile_size = self._haar_basis_tile_size
+        margin = self._haar_basis_margin
+        gap = self._haar_basis_gap
+        title_height = self._haar_basis_title_height
+        caption_height = self._haar_basis_caption_height
         footer_height = 28
         width = margin * 2 + tile_size * 2 + gap
         height = (
@@ -1291,7 +1874,7 @@ class MainWindow(QMainWindow):
     ) -> float:
         if wavelet not in self._coefficient_scale_cache:
             coefficients = dwt_2d(
-                grayscale,
+                grayscale.copy(),
                 levels=self.levels.maximum(),
                 wavelet=wavelet,
             )
@@ -1304,34 +1887,27 @@ class MainWindow(QMainWindow):
         if self._haar_detail_scale_cache is not None:
             return self._haar_detail_scale_cache
 
-        height = image.shape[0] + image.shape[0] % 2
-        width = image.shape[1] + image.shape[1] % 2
-        active_height, active_width = height, width
-        actual_level = 0
-        for _ in range(self.levels.maximum()):
-            if (
-                active_height < 2
-                or active_width < 2
-                or active_height % 2
-                or active_width % 2
-            ):
-                break
-            actual_level += 1
-            active_height //= 2
-            active_width //= 2
-        if actual_level == 0:
+        active_sizes = self._haar_active_sizes(
+            image.shape[0],
+            image.shape[1],
+            self.levels.maximum(),
+        )
+        if not active_sizes:
             self._haar_detail_scale_cache = 0.0
             return self._haar_detail_scale_cache
 
+        active_height, active_width = active_sizes[-1]
+        low_height = active_height // 2
+        low_width = active_width // 2
         coefficients = np.stack(
             [
-                haar_2d(image[:, :, channel], levels=actual_level)
+                haar_2d(image[:, :, channel], levels=len(active_sizes))
                 for channel in range(3)
             ],
             axis=-1,
         )
         detail_coefficients = coefficients.copy()
-        detail_coefficients[:active_height, :active_width, :] = 0.0
+        detail_coefficients[:low_height, :low_width, :] = 0.0
         detail_values = np.abs(detail_coefficients)
         detail_values = detail_values[detail_values > 0.0]
         self._haar_detail_scale_cache = (

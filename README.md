@@ -64,11 +64,21 @@ contributions, and 5/3 coefficients. Click a pane to select it; the highlighted
 pane is the target of the configuration controls. Each pane keeps its own view
 mode, transform level, zoom, and pan. The Levels control appears only for transform
 views, and the Haar explanation only appears in Haar basis mode. Scroll over an
-image to zoom and drag to pan, even when the whole image fits in its pane. Use the
-Center button to recenter and fit the selected view.
-When an Original image pane is selected, choose Pan, Brush, or Eraser; set brush
-color and size, and undo the last stroke. Painting and erasing update all four
-views as you draw, and the eraser restores pixels from the loaded image.
+image to zoom and drag with the middle mouse button to pan, even when the whole
+image fits in its pane. Use the Center button to recenter and fit the selected
+view. Drag the dividers between
+panes to resize the viewports; dragging either vertical divider resizes both
+columns across both rows, so all four panes follow together. Selecting a pane
+changes only its thin highlight, not the viewport layout. Drag the center grip
+to move both grid dividers together.
+On the Original image, choose Brush or Eraser, set brush color and size, and
+undo the last stroke. Middle-button dragging pans at any time, including while
+painting. Haar coefficients and basis-contribution views also support drawing:
+with Brush selected, left-click raises and right-click lowers
+coefficients using a Gaussian falloff; brush size controls the radius. Eraser
+restores the loaded image's coefficients. Haar edits are inverse-transformed
+back into the RGB image, and all four views update as you draw. Holding a Haar
+brush or eraser in place continuously reapplies the Gaussian dab.
 Video analysis currently shows a placeholder until temporal workflows are
 implemented.
 Changing levels preserves the preview dimensions and uses a consistent contrast
