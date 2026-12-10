@@ -112,6 +112,8 @@ uv run --locked --extra api uvicorn waveleet.app:app --reload
 ```
 
 The initial API provides `GET /health`, returning `{"status": "ok"}`.
+When a browser-based app UI is introduced, add Playwright end-to-end tests for
+its primary user flows.
 
 ## Implementation sessions
 
