@@ -59,7 +59,32 @@ def test_selecting_view_changes_configuration_target(application):
     assert window.preview_panes[0].property("selected")
     assert not window.preview_panes[1].property("selected")
 
-    window.image_previews[2].selected.emit()
+    preview = window.image_previews[2]
+    viewport = preview.viewport()
+    assert viewport is not None
+    click_position = QPoint(viewport.width() // 2, viewport.height() // 2)
+    QApplication.sendEvent(
+        viewport,
+        QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(click_position),
+            QPointF(viewport.mapToGlobal(click_position)),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        ),
+    )
+    QApplication.sendEvent(
+        viewport,
+        QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(click_position),
+            QPointF(viewport.mapToGlobal(click_position)),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        ),
+    )
     assert window._selected_view_index == 2
     assert window.preview_mode.currentData() == "haar-basis"
     assert not window.levels.isHidden()
@@ -76,7 +101,7 @@ def test_selecting_view_changes_configuration_target(application):
     assert window._view_modes[1] == "haar"
     assert window._view_levels[1] == 1
 
-    window.image_previews[1].selected.emit()
+    window._select_view(1)
     assert window._selected_view_index == 1
     assert window.preview_mode.currentData() == "haar"
     assert window.levels.value() == 1
@@ -330,19 +355,17 @@ def test_preview_zoom_pan_and_center_control(application):
     window.levels.setValue(2)
     assert preview.transform().m11() == zoomed_scale
 
-    horizontal_scrollbar = preview.horizontalScrollBar()
-    vertical_scrollbar = preview.verticalScrollBar()
-    assert horizontal_scrollbar is not None
-    assert vertical_scrollbar is not None
-    assert horizontal_scrollbar.maximum() > 0
-    assert vertical_scrollbar.maximum() > 0
     zoomed_position = preview.image_position
     drag_preview()
     assert preview.image_position != zoomed_position
     center_button.click()
     application.processEvents()
 
-    assert preview.transform().m11() == initial_scale
+    assert preview._fit_to_view
     assert preview.image_position == QPointF(0.0, 0.0)
+    fitted_bounds = preview.mapFromScene(
+        preview._pixmap_item.sceneBoundingRect(),
+    ).boundingRect()
+    assert viewport.rect().contains(fitted_bounds)
 
     window.close()

@@ -54,7 +54,7 @@ from waveleet.synthetic import fast_motion_sequence, slow_detailed_sequence
 class ImagePreview(QGraphicsView):
     """Image display that supports wheel zooming and drag panning."""
 
-    selected = pyqtSignal()
+    selected = pyqtSignal(arguments=[])
 
     def __init__(self) -> None:
         super().__init__()
@@ -71,6 +71,8 @@ class ImagePreview(QGraphicsView):
             QSizePolicy.Policy.Expanding,
         )
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setTransformationAnchor(
             QGraphicsView.ViewportAnchor.AnchorUnderMouse,
         )
@@ -751,9 +753,12 @@ class MainWindow(QMainWindow):
     def _select_view(self, index: int) -> None:
         self._selected_view_index = index
         for pane_index, pane in enumerate(self.preview_panes):
-            pane.setProperty("selected", pane_index == index)
-            pane.style().unpolish(pane)
-            pane.style().polish(pane)
+            selected = pane_index == index
+            pane.setProperty("selected", selected)
+            border = "2px solid #6ea8fe" if selected else "1px solid #2b3a50"
+            pane.setStyleSheet(
+                f"QFrame#imagePreviewPane {{ border: {border}; border-radius: 5px; }}"
+            )
 
         mode_signals_blocked = self.preview_mode.blockSignals(True)
         level_signals_blocked = self.levels.blockSignals(True)
@@ -831,8 +836,7 @@ class MainWindow(QMainWindow):
                 ).astype(np.uint8)
             displayed_image = np.repeat(coefficient_image[:, :, None], 3, axis=2)
             preview_description = (
-                f"{'Haar' if mode == 'haar' else '5/3'} coefficients · "
-                f"{level} levels"
+                f"{'Haar' if mode == 'haar' else '5/3'} coefficients · {level} levels"
             )
             pixmap = self._pixmap_from_rgb(displayed_image)
 
