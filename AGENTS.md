@@ -34,6 +34,7 @@ Follow session order unless the user explicitly changes scope.
 - `rate_control.py`: motion-aware rate-distortion decisions.
 - `metrics.py`: PSNR, SSIM, and flicker measurements.
 - `synthetic.py`: deterministic synthetic test sequences.
+- `gui.py`: PyQt desktop widgets and application startup.
 - `cli.py`: only command wiring and user-facing file/process orchestration.
 
 Do not place codec algorithms or unrelated business logic in CLI functions.
@@ -55,9 +56,9 @@ Do not place codec algorithms or unrelated business logic in CLI functions.
 ## Validation commands
 
 ```sh
-uv sync --locked --extra dev
-uv run --locked --extra dev pytest
-uv run --locked --extra dev python -m compileall -q src tests
+uv sync --locked --extra dev --extra gui
+uv run --locked --extra dev --extra gui pytest
+uv run --locked --extra dev --extra gui python -m compileall -q src tests
 make test
 make check
 make style

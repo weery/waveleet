@@ -36,6 +36,13 @@ def test_generate_command_writes_png_frames_for_both_profiles(tmp_path):
             assert image.mode == "RGB"
 
 
+def test_gui_command_help_is_available():
+    result = CliRunner().invoke(app, ["gui", "--help"])
+
+    assert result.exit_code == 0
+    assert "Launch the Waveleet desktop application." in result.output
+
+
 def test_generate_command_uses_duration_and_fps(tmp_path):
     output_dir = tmp_path / "synthetic"
     result = CliRunner().invoke(

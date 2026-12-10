@@ -19,6 +19,24 @@ def main() -> None:
     """Waveleet codec tools."""
 
 
+@app.command()
+def gui() -> None:
+    """Launch the Waveleet desktop application."""
+    try:
+        from waveleet.gui import run_gui
+    except ModuleNotFoundError as error:
+        if error.name != "PyQt6":
+            raise
+        typer.echo(
+            "The desktop application requires PyQt6. Install it with "
+            "'uv sync --extra gui'.",
+            err=True,
+        )
+        raise typer.Exit(code=1) from error
+
+    raise typer.Exit(code=run_gui())
+
+
 class Profile(str, Enum):
     FAST = "fast"
     SLOW = "slow"

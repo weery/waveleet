@@ -20,6 +20,9 @@ dev = [
     "ruff>=0.14",
     "ty>=0.0.1",
 ]
+gui = [
+    "PyQt6>=6.8",
+]
 
 [project.scripts]
 waveleet = "waveleet.cli:app"

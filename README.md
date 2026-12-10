@@ -30,8 +30,8 @@ Requires Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). GNU Make is
 optional and only needed for the `make` shortcuts.
 
 ```sh
-uv sync --extra dev
-uv run --locked pytest
+uv sync --locked --extra dev --extra gui
+uv run --locked --extra dev --extra gui pytest
 ```
 
 Common commands are also available through the Makefile:
@@ -42,6 +42,7 @@ make sync
 make test
 make check
 make style
+make gui
 make generate
 make reference-video
 ```
@@ -51,6 +52,30 @@ make reference-video
 
 `uv.lock` pins the resolved dependencies; `uv sync` and the Makefile commands keep
 the local environment in sync with it.
+
+## Desktop application
+
+The PyQt6 desktop workbench uses a unified dark theme with a top banner, dockable
+input and configuration panels, and a central image preview. The banner switches
+between Image analysis and Video analysis. Image analysis starts with a generated
+sample; you can open an image or generate a fast/slow sample. Its configuration
+panel can switch between the source image and Haar/5/3 coefficient previews. Video
+analysis currently shows a placeholder until temporal workflows are implemented.
+The image view also includes a Haar basis mode that decomposes the current image
+into its LL low-pass and LH, HL, and HH detail contributions at the selected level.
+The Levels control appears only for transform views, and the Haar explanation only
+appears in Haar basis mode; fit-to-panel remains available for every image view.
+Changing levels preserves the preview dimensions and uses a consistent contrast
+scale, so level changes do not cause automatic zoom or brightness shifts.
+
+Start it with:
+
+```sh
+uv run --locked --extra gui waveleet gui
+```
+
+Or, after syncing the development environment, run `make gui`. PyQt6 is an optional
+`gui` extra, so users of the CLI-only tools do not need to install it.
 
 ## Implementation sessions
 
@@ -68,6 +93,7 @@ on slow scenes. The separate solver experiment will check a guaranteed maximum e
 - `temporal.py` — motion-compensated temporal lifting.
 - `rate_control.py` — motion-aware rate-distortion allocation.
 - `metrics.py` — image/video quality and flicker measurements.
+- `gui.py` — PyQt desktop window and application startup.
 
 `spatial.py` provides separable Haar and 5/3 LeGall transforms. `format.py` defines
 a fixed, versioned coefficient-frame header and float32 serialization. These are the

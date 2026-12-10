@@ -1,0 +1,951 @@
+"""PyQt desktop application for Waveleet."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+from numpy.typing import NDArray
+from PIL import Image
+from PyQt6.QtCore import QPoint, QRect, Qt
+from PyQt6.QtGui import (
+    QAction,
+    QColor,
+    QFont,
+    QFontDatabase,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDockWidget,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenuBar,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QStackedWidget,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from waveleet.spatial import dwt_2d, haar_2d, inverse_haar_2d
+from waveleet.synthetic import fast_motion_sequence, slow_detailed_sequence
+
+
+class ImagePreview(QLabel):
+    """Image display that can scale to the available preview area."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("imagePreview")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(240, 180)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self.setText("Generate a sample or open an image")
+        self._source_pixmap = QPixmap()
+        self._fit_to_view = True
+
+    def set_image(self, pixmap: QPixmap) -> None:
+        self._source_pixmap = pixmap
+        self._refresh_pixmap()
+
+    def set_fit_to_view(self, fit: bool) -> None:
+        self._fit_to_view = fit
+        if not fit and not self._source_pixmap.isNull():
+            self.resize(self._source_pixmap.size())
+        self._refresh_pixmap()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._refresh_pixmap()
+
+    def _refresh_pixmap(self) -> None:
+        if self._source_pixmap.isNull():
+            return
+        if self._fit_to_view and self.width() > 0 and self.height() > 0:
+            displayed = self._source_pixmap.scaled(
+                self.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        else:
+            displayed = self._source_pixmap
+        super().setPixmap(displayed)
+
+
+class MainWindow(QMainWindow):
+    """Waveleet image and transform-preview workbench."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Waveleet")
+        self.resize(1240, 780)
+        self.setMinimumSize(900, 600)
+        self._register_windows_font()
+        self.setStyleSheet(
+            """
+            QMainWindow, QWidget {
+                background-color: #111827;
+                color: #e5e7eb;
+            }
+            QMenuBar {
+                background-color: #0b1220;
+                color: #cbd5e1;
+                border-bottom: 1px solid #263449;
+                padding: 3px;
+            }
+            QMenuBar::item {
+                background: transparent;
+                padding: 5px 10px;
+            }
+            QMenuBar::item:selected, QMenu::item:selected {
+                background-color: #263a59;
+                color: #f8fafc;
+            }
+            QMenu {
+                background-color: #172235;
+                color: #e5e7eb;
+                border: 1px solid #334155;
+                padding: 4px;
+            }
+            QMenu::item { padding: 6px 24px 6px 10px; }
+            QDockWidget {
+                background-color: #111827;
+                color: #e5e7eb;
+                border: 1px solid #263449;
+            }
+            QDockWidget::title {
+                background-color: #1b2638;
+                color: #e2e8f0;
+                padding: 9px 10px;
+                border-bottom: 1px solid #2b3a50;
+            }
+            QGroupBox {
+                background-color: #151f30;
+                border: 1px solid #2b3a50;
+                border-radius: 7px;
+                font-weight: 600;
+                margin-top: 14px;
+                padding: 10px 8px 8px;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                subcontrol-position: top left;
+                left: 10px;
+                padding: 0 4px;
+                color: #cbd5e1;
+            }
+            QPushButton {
+                background-color: #24334b;
+                border: 1px solid #3a4b64;
+                border-radius: 5px;
+                color: #eaf0f8;
+                padding: 8px 10px;
+            }
+            QPushButton:hover {
+                background-color: #304461;
+                border-color: #58749a;
+            }
+            QPushButton:pressed { background-color: #1d2a3e; }
+            QPushButton#imageAnalysisButton, QPushButton#videoAnalysisButton {
+                background-color: transparent;
+                border: 1px solid transparent;
+                color: #b7c5dc;
+                padding: 7px 12px;
+            }
+            QPushButton#imageAnalysisButton:hover,
+            QPushButton#videoAnalysisButton:hover {
+                background-color: #233652;
+                border-color: #3a526f;
+            }
+            QPushButton#imageAnalysisButton:checked,
+            QPushButton#videoAnalysisButton:checked {
+                background-color: #304866;
+                border-color: #5778a1;
+                color: #f8fafc;
+            }
+            QComboBox, QSpinBox {
+                background-color: #0d1523;
+                border: 1px solid #34445c;
+                border-radius: 4px;
+                color: #e5e7eb;
+                padding: 5px 7px;
+                selection-background-color: #36577f;
+            }
+            QComboBox:hover, QSpinBox:hover { border-color: #58749a; }
+            QComboBox:focus, QSpinBox:focus { border-color: #6ea8fe; }
+            QSpinBox::up-button, QSpinBox::down-button {
+                background-color: #24334b;
+                border-left: 1px solid #34445c;
+                width: 18px;
+            }
+            QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+                background-color: #304461;
+            }
+            QComboBox::drop-down {
+                border: 0;
+                width: 22px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #172235;
+                border: 1px solid #34445c;
+                color: #e5e7eb;
+                selection-background-color: #36577f;
+            }
+            QCheckBox { spacing: 8px; color: #dbe4f0; }
+            QCheckBox::indicator {
+                width: 15px;
+                height: 15px;
+                background-color: #0d1523;
+                border: 1px solid #52647e;
+                border-radius: 3px;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #4c83c3;
+                border-color: #79a9e3;
+            }
+            QToolBar#applicationBanner {
+                background-color: #17233f;
+                border: 0;
+                spacing: 14px;
+                padding: 8px 14px;
+            }
+            QLabel#bannerTitle {
+                color: #f4f7fc;
+                font-size: 19px;
+                font-weight: 700;
+            }
+            QLabel#bannerSubtitle {
+                color: #cbd5e1;
+                font-size: 10px;
+            }
+            QLabel#imagePreview {
+                background-color: #0b1120;
+                color: #aab4c8;
+            }
+            QLabel#imageInfo {
+                background-color: #17233f;
+                color: #e4eaf5;
+                padding: 7px 10px;
+            }
+            QLabel#sourceInfo, QLabel#configurationNote {
+                color: #94a3b8;
+            }
+            QScrollArea { background-color: #0b1120; }
+            QScrollBar:vertical, QScrollBar:horizontal {
+                background-color: #111827;
+                border: 0;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
+                background-color: #3a4b64;
+                border-radius: 4px;
+                min-height: 24px;
+                min-width: 24px;
+            }
+            QScrollBar::add-line, QScrollBar::sub-line {
+                height: 0;
+                width: 0;
+            }
+            QToolTip {
+                background-color: #1b2638;
+                border: 1px solid #3a4b64;
+                color: #f1f5f9;
+            }
+            """
+        )
+
+        self._source_image: NDArray[np.uint8] | None = None
+        self._source_name = ""
+        self._preview_pixmap = QPixmap()
+        self._coefficient_scale_cache: dict[str, float] = {}
+        self._haar_detail_scale_cache: float | None = None
+
+        self._create_menu()
+        self._create_banner()
+        self._create_preview()
+        self._create_source_panel()
+        self._create_settings_panel()
+        self._create_video_analysis_page()
+        self.resizeDocks(
+            [self.source_dock, self.settings_dock],
+            [250, 270],
+            Qt.Orientation.Horizontal,
+        )
+        self._load_sample()
+
+    def _create_video_analysis_page(self) -> None:
+        page = QWidget()
+        page.setObjectName("videoAnalysisPage")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(40, 40, 40, 40)
+        layout.setSpacing(12)
+        layout.addStretch()
+
+        title = QLabel("Video analysis")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("font-size: 24px; font-weight: 600;")
+        description = QLabel(
+            "Video analysis will be available when sequence playback and "
+            "temporal codec workflows are implemented."
+        )
+        description.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        description.setWordWrap(True)
+        description.setStyleSheet("color: #94a3b8;")
+
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addStretch()
+
+        self.analysis_pages.addWidget(page)
+        self.video_analysis_page = page
+
+    def _register_windows_font(self) -> None:
+        if sys.platform != "win32":
+            return
+        windows_dir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+        font_path = windows_dir / "Fonts" / "segoeui.ttf"
+        if font_path.is_file():
+            QFontDatabase.addApplicationFont(str(font_path))
+            self.setFont(QFont("Segoe UI", 9))
+
+    def _create_menu(self) -> None:
+        menu_bar = self.menuBar()
+        if menu_bar is None:
+            menu_bar = QMenuBar(self)
+            self.setMenuBar(menu_bar)
+        file_menu = menu_bar.addMenu("File")
+        if file_menu is None:
+            raise RuntimeError("Failed to create the File menu.")
+
+        open_action = QAction("Open image...", self)
+        open_action.setShortcut("Ctrl+O")
+        open_action.triggered.connect(self._open_image_dialog)
+        file_menu.addAction(open_action)
+
+        file_menu.addSeparator()
+        exit_action = QAction("Exit", self)
+        exit_action.setShortcut("Ctrl+Q")
+        exit_action.triggered.connect(self.close)
+        file_menu.addAction(exit_action)
+
+    def _create_banner(self) -> None:
+        banner = QToolBar("Waveleet banner", self)
+        banner.setObjectName("applicationBanner")
+        banner.setMovable(False)
+        banner.setFloatable(False)
+
+        branding = QWidget()
+        branding_layout = QHBoxLayout(branding)
+        branding_layout.setContentsMargins(0, 0, 0, 0)
+        branding_layout.setSpacing(12)
+        title = QLabel("WAVELEET")
+        title.setObjectName("bannerTitle")
+        title_font = QFont("Segoe UI")
+        title_font.setPixelSize(19)
+        title_font.setWeight(QFont.Weight.Bold)
+        title.setFont(title_font)
+        subtitle = QLabel("PROGRESSIVE VIDEO WORKBENCH")
+        subtitle.setObjectName("bannerSubtitle")
+        subtitle_font = QFont("Segoe UI")
+        subtitle_font.setPixelSize(10)
+        subtitle.setFont(subtitle_font)
+        separator = QFrame()
+        separator.setObjectName("bannerSeparator")
+        separator.setFrameShape(QFrame.Shape.VLine)
+        separator.setFrameShadow(QFrame.Shadow.Sunken)
+        branding_layout.addWidget(title)
+        branding_layout.addWidget(separator)
+        branding_layout.addWidget(subtitle)
+        branding_layout.activate()
+        branding_width = branding_layout.sizeHint().width()
+        branding.setFixedWidth(branding_width)
+
+        self.image_analysis_button = self._analysis_button("Image analysis")
+        self.image_analysis_button.setObjectName("imageAnalysisButton")
+        self.video_analysis_button = self._analysis_button("Video analysis")
+        self.video_analysis_button.setObjectName("videoAnalysisButton")
+        self.analysis_button_group = QButtonGroup(self)
+        self.analysis_button_group.setExclusive(True)
+        self.analysis_button_group.addButton(self.image_analysis_button)
+        self.analysis_button_group.addButton(self.video_analysis_button)
+        self.image_analysis_button.setChecked(True)
+        self.image_analysis_button.clicked.connect(self._show_image_analysis)
+        self.video_analysis_button.clicked.connect(self._show_video_analysis)
+
+        navigation = QWidget()
+        navigation.setObjectName("analysisNavigation")
+        navigation_layout = QHBoxLayout(navigation)
+        navigation_layout.setContentsMargins(0, 0, 0, 0)
+        navigation_layout.setSpacing(6)
+        navigation_layout.addWidget(self.image_analysis_button)
+        navigation_layout.addWidget(self.video_analysis_button)
+
+        banner_content = QWidget()
+        banner_content.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        banner_layout = QGridLayout(banner_content)
+        banner_layout.setContentsMargins(0, 0, 0, 0)
+        banner_layout.setHorizontalSpacing(0)
+        banner_layout.setVerticalSpacing(0)
+        banner_layout.setColumnMinimumWidth(0, branding_width)
+        banner_layout.setColumnMinimumWidth(2, branding_width)
+        banner_layout.setColumnStretch(0, 1)
+        banner_layout.setColumnStretch(2, 1)
+        banner_layout.addWidget(branding, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        banner_layout.addWidget(navigation, 0, 1, Qt.AlignmentFlag.AlignCenter)
+        banner_layout.addWidget(QWidget(), 0, 2)
+
+        banner.addWidget(banner_content)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, banner)
+
+    def _analysis_button(self, label: str) -> QPushButton:
+        button = QPushButton(label)
+        button.setCheckable(True)
+        return button
+
+    def _create_preview(self) -> None:
+        self.image_preview = ImagePreview()
+        self.preview_scroll = QScrollArea()
+        self.preview_scroll.setObjectName("previewScrollArea")
+        self.preview_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.preview_scroll.setWidget(self.image_preview)
+        self.preview_scroll.setWidgetResizable(True)
+
+        self.image_info = QLabel()
+        self.image_info.setObjectName("imageInfo")
+        self.image_info.setWordWrap(True)
+
+        preview_content = QWidget()
+        preview_layout = QVBoxLayout(preview_content)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        preview_layout.setSpacing(0)
+        preview_layout.addWidget(self.preview_scroll, stretch=1)
+        preview_layout.addWidget(self.image_info)
+
+        self.analysis_pages = QStackedWidget()
+        self.analysis_pages.setObjectName("analysisPages")
+        self.analysis_pages.addWidget(preview_content)
+        self.setCentralWidget(self.analysis_pages)
+
+    def _create_source_panel(self) -> None:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 12, 12, 12)
+
+        open_button = QPushButton("Open image...")
+        open_button.setObjectName("openImageButton")
+        open_button.clicked.connect(self._open_image_dialog)
+        layout.addWidget(open_button)
+
+        source_group = QGroupBox("Sample source")
+        source_form = QFormLayout(source_group)
+        self.sample_profile = QComboBox()
+        self.sample_profile.setObjectName("sampleProfile")
+        self.sample_profile.addItem("Slow detailed", "slow")
+        self.sample_profile.addItem("Fast motion", "fast")
+        source_form.addRow("Scene", self.sample_profile)
+
+        dimensions = QWidget()
+        dimensions_layout = QHBoxLayout(dimensions)
+        dimensions_layout.setContentsMargins(0, 0, 0, 0)
+        self.frame_width = self._dimension_spinbox(160)
+        self.frame_width.setObjectName("frameWidth")
+        self.frame_height = self._dimension_spinbox(96)
+        self.frame_height.setObjectName("frameHeight")
+        dimensions_layout.addWidget(self.frame_width)
+        dimensions_layout.addWidget(QLabel("×"))
+        dimensions_layout.addWidget(self.frame_height)
+        source_form.addRow("Size", dimensions)
+
+        self.seed = QSpinBox()
+        self.seed.setObjectName("sampleSeed")
+        self.seed.setRange(0, 2_147_483_647)
+        self.seed.setValue(0)
+        source_form.addRow("Seed", self.seed)
+        layout.addWidget(source_group)
+
+        sample_button = QPushButton("Generate sample")
+        sample_button.setObjectName("generateSampleButton")
+        sample_button.clicked.connect(self._load_sample)
+        layout.addWidget(sample_button)
+
+        self.source_info = QLabel()
+        self.source_info.setObjectName("sourceInfo")
+        self.source_info.setWordWrap(True)
+        layout.addWidget(self.source_info)
+        layout.addStretch()
+
+        self.source_dock = self._make_dock("Input", panel)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.source_dock)
+
+    def _create_settings_panel(self) -> None:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 12, 12, 12)
+
+        transform_group = QGroupBox("Transform preview")
+        transform_form = QFormLayout(transform_group)
+        self.preview_mode = QComboBox()
+        self.preview_mode.setObjectName("previewMode")
+        self.preview_mode.addItem("Original image", "original")
+        self.preview_mode.addItem("Haar coefficients", "haar")
+        self.preview_mode.addItem("Haar basis functions", "haar-basis")
+        self.preview_mode.addItem("5/3 coefficients", "5/3")
+        self.preview_mode.currentIndexChanged.connect(self._refresh_preview)
+        transform_form.addRow("View", self.preview_mode)
+
+        self.levels = QSpinBox()
+        self.levels.setObjectName("transformLevels")
+        self.levels.setRange(1, 5)
+        self.levels.setValue(1)
+        self.levels.valueChanged.connect(self._refresh_preview)
+        transform_form.addRow("Levels", self.levels)
+        self.transform_form = transform_form
+        layout.addWidget(transform_group)
+
+        self.fit_checkbox = QCheckBox("Fit image to panel")
+        self.fit_checkbox.setObjectName("fitImageCheckbox")
+        self.fit_checkbox.setChecked(True)
+        self.fit_checkbox.toggled.connect(self._set_fit_to_view)
+        layout.addWidget(self.fit_checkbox)
+
+        self.configuration_note = QLabel(
+            "Haar basis view shows contributions from the current image. "
+            "Encoding and video playback are not available yet."
+        )
+        self.configuration_note.setObjectName("configurationNote")
+        self.configuration_note.setWordWrap(True)
+        layout.addWidget(self.configuration_note)
+        layout.addStretch()
+
+        self.settings_dock = self._make_dock("Configuration", panel)
+        self.addDockWidget(
+            Qt.DockWidgetArea.RightDockWidgetArea,
+            self.settings_dock,
+        )
+
+    def _set_fit_to_view(self, fit: bool) -> None:
+        self.preview_scroll.setWidgetResizable(fit)
+        self.image_preview.set_fit_to_view(fit)
+
+    def _show_image_analysis(self) -> None:
+        self.analysis_pages.setCurrentIndex(0)
+        self.source_dock.show()
+        self.settings_dock.show()
+
+    def _show_video_analysis(self) -> None:
+        self.analysis_pages.setCurrentWidget(self.video_analysis_page)
+        self.source_dock.hide()
+        self.settings_dock.hide()
+
+    def _make_dock(self, title: str, widget: QWidget) -> QDockWidget:
+        dock = QDockWidget(title, self)
+        dock.setObjectName(f"{title.lower()}Dock")
+        dock.setWidget(widget)
+        dock.setMinimumWidth(220)
+        return dock
+
+    def _dimension_spinbox(self, value: int) -> QSpinBox:
+        spinbox = QSpinBox()
+        spinbox.setRange(16, 2048)
+        spinbox.setSingleStep(16)
+        spinbox.setValue(value)
+        return spinbox
+
+    def _open_image_dialog(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open image",
+            "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)",
+        )
+        if filename:
+            self._open_image(Path(filename))
+
+    def _open_image(self, path: Path) -> None:
+        try:
+            with Image.open(path) as image:
+                rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+        except OSError as error:
+            QMessageBox.warning(self, "Could not open image", str(error))
+            return
+
+        self._set_source_image(rgb, path.name)
+
+    def _load_sample(self) -> None:
+        width = self.frame_width.value()
+        height = self.frame_height.value()
+        seed = self.seed.value()
+        if self.sample_profile.currentData() == "fast":
+            frame = fast_motion_sequence(
+                width=width,
+                height=height,
+                frame_count=1,
+                seed=seed,
+            )[0]
+            name = "Fast motion sample"
+        else:
+            frame = slow_detailed_sequence(
+                width=width,
+                height=height,
+                frame_count=1,
+                seed=seed,
+            )[0]
+            name = "Slow detailed sample"
+        self._set_source_image(frame, name)
+
+    def _set_source_image(self, image: NDArray[np.uint8], name: str) -> None:
+        self._source_image = np.ascontiguousarray(image)
+        self._source_name = name
+        self._coefficient_scale_cache.clear()
+        self._haar_detail_scale_cache = None
+        self.source_info.setText(
+            f"{name}\n{image.shape[1]} × {image.shape[0]} pixels · RGB"
+        )
+        self._refresh_preview()
+
+    def _refresh_preview(self, *_args: object) -> None:
+        mode = self.preview_mode.currentData()
+        self.transform_form.setRowVisible(
+            self.levels,
+            mode in {"haar", "haar-basis", "5/3"},
+        )
+        self.configuration_note.setVisible(mode == "haar-basis")
+
+        if self._source_image is None:
+            return
+
+        if mode == "original":
+            displayed_image = self._source_image
+            preview_description = "Original image"
+        elif mode == "haar-basis":
+            basis_preview = self._haar_basis_pixmap(
+                self._source_image,
+                self.levels.value(),
+            )
+            if basis_preview is None:
+                self._preview_pixmap = self._pixmap_from_rgb(self._source_image)
+                self.image_preview.set_image(self._preview_pixmap)
+                self.image_info.setText(
+                    f"{self._source_name}  |  Image is too small for a Haar "
+                    "decomposition at this level"
+                )
+                return
+
+            self._preview_pixmap, actual_level = basis_preview
+            self.image_preview.set_image(self._preview_pixmap)
+            self.image_info.setText(
+                f"Haar contributions from {self._source_name}  |  "
+                f"Level {actual_level}  |  Blue: positive detail  ·  "
+                "Orange: negative detail"
+            )
+            return
+        else:
+            grayscale = self._source_image.astype(np.float64).mean(axis=2)
+            coefficients = dwt_2d(
+                grayscale,
+                levels=self.levels.value(),
+                wavelet=str(mode),
+            )
+            scale = self._coefficient_display_scale(str(mode), grayscale)
+            if scale <= 0.0:
+                coefficient_image = np.full(
+                    coefficients.shape,
+                    128,
+                    dtype=np.uint8,
+                )
+            else:
+                coefficient_image = np.clip(
+                    127.5 + coefficients * (127.5 / scale),
+                    0,
+                    255,
+                ).astype(np.uint8)
+            displayed_image = np.repeat(coefficient_image[:, :, None], 3, axis=2)
+            preview_description = (
+                f"{'Haar' if mode == 'haar' else '5/3'} coefficients · "
+                f"{self.levels.value()} levels"
+            )
+
+        self._preview_pixmap = self._pixmap_from_rgb(displayed_image)
+        self.image_preview.set_image(self._preview_pixmap)
+        self.image_info.setText(
+            f"{self._source_name}  |  {preview_description}  |  "
+            f"{self._source_image.shape[1]} × {self._source_image.shape[0]} px"
+        )
+
+    def _haar_basis_pixmap(
+        self,
+        image: NDArray[np.uint8],
+        level: int,
+    ) -> tuple[QPixmap, int] | None:
+        image_height, image_width = image.shape[:2]
+        image_shape = (image_height, image_width)
+        height = image_height + image_height % 2
+        width = image_width + image_width % 2
+        active_sizes: list[tuple[int, int]] = []
+        for _ in range(level):
+            if height < 2 or width < 2 or height % 2 or width % 2:
+                break
+            active_sizes.append((height, width))
+            height //= 2
+            width //= 2
+        actual_level = len(active_sizes)
+        if actual_level == 0:
+            return None
+        detail_scale = self._haar_detail_display_scale(image)
+
+        coefficients = np.stack(
+            [
+                haar_2d(image[:, :, channel], levels=actual_level)
+                for channel in range(3)
+            ],
+            axis=-1,
+        )
+        active_height, active_width = active_sizes[actual_level - 1]
+        low_height = active_height // 2
+        low_width = active_width // 2
+        bands = (
+            ("LL · low-pass", slice(0, low_height), slice(0, low_width), True),
+            (
+                "LH · horizontal",
+                slice(0, low_height),
+                slice(low_width, active_width),
+                False,
+            ),
+            (
+                "HL · vertical",
+                slice(low_height, active_height),
+                slice(0, low_width),
+                False,
+            ),
+            (
+                "HH · diagonal",
+                slice(low_height, active_height),
+                slice(low_width, active_width),
+                False,
+            ),
+        )
+
+        tile_size = 160
+        margin = 20
+        gap = 18
+        title_height = 36
+        caption_height = 28
+        footer_height = 28
+        width = margin * 2 + tile_size * 2 + gap
+        height = (
+            margin * 2
+            + title_height
+            + gap
+            + (tile_size + caption_height) * 2
+            + gap
+            + footer_height
+        )
+
+        canvas = QPixmap(width, height)
+        canvas.fill(QColor("#0b1120"))
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        painter.setPen(Qt.GlobalColor.white)
+        title_font = QFont("Segoe UI", 12)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(title_font)
+        painter.drawText(
+            QRect(margin, margin, width - 2 * margin, title_height),
+            Qt.AlignmentFlag.AlignCenter,
+            f"Image Haar contributions · level {actual_level}",
+        )
+
+        for index, (caption, y_slice, x_slice, is_lowpass) in enumerate(bands):
+            masked_coefficients = np.zeros_like(coefficients)
+            masked_coefficients[y_slice, x_slice, :] = coefficients[
+                y_slice,
+                x_slice,
+                :,
+            ]
+            contribution = np.stack(
+                [
+                    inverse_haar_2d(
+                        masked_coefficients[:, :, channel],
+                        levels=actual_level,
+                        shape=image_shape,
+                    )
+                    for channel in range(3)
+                ],
+                axis=-1,
+            )
+            if is_lowpass:
+                tile_image = np.clip(np.rint(contribution), 0, 255).astype(np.uint8)
+            else:
+                response = contribution.mean(axis=2)
+                if detail_scale <= 0.0:
+                    tile_image = np.full(
+                        (*response.shape, 3),
+                        (11, 17, 32),
+                        dtype=np.uint8,
+                    )
+                else:
+                    strength = np.clip(
+                        np.abs(response) / detail_scale,
+                        0.0,
+                        1.0,
+                    )
+                    positive = np.array((87, 184, 255), dtype=np.float64)
+                    negative = np.array((255, 139, 103), dtype=np.float64)
+                    background = np.array((11, 17, 32), dtype=np.float64)
+                    colors = np.where(
+                        (response >= 0.0)[:, :, None],
+                        positive,
+                        negative,
+                    )
+                    tile_image = np.clip(
+                        background + strength[:, :, None] * (colors - background),
+                        0,
+                        255,
+                    ).astype(np.uint8)
+
+            row, column = divmod(index, 2)
+            x_origin = margin + column * (tile_size + gap)
+            y_origin = margin + title_height + gap + row * (tile_size + caption_height)
+            tile = self._pixmap_from_rgb(tile_image).scaled(
+                tile_size,
+                tile_size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            tile_x = x_origin + (tile_size - tile.width()) // 2
+            tile_y = y_origin + (tile_size - tile.height()) // 2
+            painter.fillRect(
+                QRect(x_origin, y_origin, tile_size, tile_size),
+                QColor("#111827"),
+            )
+            painter.drawPixmap(QPoint(tile_x, tile_y), tile)
+            painter.setPen(QPen(QColor("#34445c"), 1))
+            painter.drawRect(QRect(x_origin, y_origin, tile_size, tile_size))
+
+            painter.setPen(Qt.GlobalColor.white)
+            painter.setFont(QFont("Segoe UI", 9))
+            painter.drawText(
+                QRect(
+                    x_origin,
+                    y_origin + tile_size,
+                    tile_size,
+                    caption_height,
+                ),
+                Qt.AlignmentFlag.AlignCenter,
+                caption,
+            )
+
+        painter.setPen(QPen(Qt.GlobalColor.white, 1))
+        painter.drawText(
+            QRect(
+                margin,
+                height - margin - footer_height,
+                width - 2 * margin,
+                footer_height,
+            ),
+            Qt.AlignmentFlag.AlignCenter,
+            "LL is low-pass; detail sign: blue +   orange −",
+        )
+        painter.end()
+        return canvas, actual_level
+
+    def _coefficient_display_scale(
+        self,
+        wavelet: str,
+        grayscale: NDArray[np.float64],
+    ) -> float:
+        if wavelet not in self._coefficient_scale_cache:
+            coefficients = dwt_2d(
+                grayscale,
+                levels=self.levels.maximum(),
+                wavelet=wavelet,
+            )
+            self._coefficient_scale_cache[wavelet] = float(
+                np.percentile(np.abs(coefficients), 99.5)
+            )
+        return self._coefficient_scale_cache[wavelet]
+
+    def _haar_detail_display_scale(self, image: NDArray[np.uint8]) -> float:
+        if self._haar_detail_scale_cache is not None:
+            return self._haar_detail_scale_cache
+
+        height = image.shape[0] + image.shape[0] % 2
+        width = image.shape[1] + image.shape[1] % 2
+        active_height, active_width = height, width
+        actual_level = 0
+        for _ in range(self.levels.maximum()):
+            if (
+                active_height < 2
+                or active_width < 2
+                or active_height % 2
+                or active_width % 2
+            ):
+                break
+            actual_level += 1
+            active_height //= 2
+            active_width //= 2
+        if actual_level == 0:
+            self._haar_detail_scale_cache = 0.0
+            return self._haar_detail_scale_cache
+
+        coefficients = np.stack(
+            [
+                haar_2d(image[:, :, channel], levels=actual_level)
+                for channel in range(3)
+            ],
+            axis=-1,
+        )
+        detail_coefficients = coefficients.copy()
+        detail_coefficients[:active_height, :active_width, :] = 0.0
+        detail_values = np.abs(detail_coefficients)
+        detail_values = detail_values[detail_values > 0.0]
+        self._haar_detail_scale_cache = (
+            float(np.percentile(detail_values, 99.5)) if detail_values.size else 0.0
+        )
+        return self._haar_detail_scale_cache
+
+    def _pixmap_from_rgb(self, image: NDArray[np.uint8]) -> QPixmap:
+        height, width, _ = image.shape
+        image_bytes = image.tobytes()
+        qimage = QImage(
+            image_bytes,
+            width,
+            height,
+            image.strides[0],
+            QImage.Format.Format_RGB888,
+        )
+        return QPixmap.fromImage(qimage.copy())
+
+
+def run_gui() -> int:
+    """Create and run the desktop application."""
+    application = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    return application.exec()
