@@ -46,12 +46,12 @@ class BitstreamHeader:
         )
 
     @classmethod
-    def from_bytes(cls, data: bytes | bytearray | memoryview) -> "BitstreamHeader":
+    def from_bytes(cls, data: bytes | bytearray | memoryview) -> BitstreamHeader:
         raw = bytes(data)
         if len(raw) < _HEADER.size:
             raise ValueError("Truncated Waveleet header.")
-        magic, version, width, height, levels, payload_length, transform = _HEADER.unpack(
-            raw[: _HEADER.size]
+        magic, version, width, height, levels, payload_length, transform = (
+            _HEADER.unpack(raw[: _HEADER.size])
         )
         if magic != MAGIC:
             raise ValueError("Invalid Waveleet magic.")
@@ -101,13 +101,15 @@ def encode_coefficients(
     return header.to_bytes() + payload
 
 
-def decode_coefficients(data: bytes | bytearray | memoryview) -> tuple[BitstreamHeader, NDArray[np.float32]]:
+def decode_coefficients(
+    data: bytes | bytearray | memoryview,
+) -> tuple[BitstreamHeader, NDArray[np.float32]]:
     """Deserialize a fixed-header Waveleet coefficient frame."""
     raw = bytes(data)
     if len(raw) < _HEADER.size:
         raise ValueError("Truncated Wavelet header.")
     header = BitstreamHeader.from_bytes(raw)
-    payload = raw[_HEADER.size:]
+    payload = raw[_HEADER.size :]
     if len(payload) != header.payload_length:
         raise ValueError(
             f"Payload length mismatch: header declares {header.payload_length}, "

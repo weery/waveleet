@@ -31,9 +31,8 @@ def fast_motion_sequence(
 
         rectangle_x = (frame_index * 13) % width
         rectangle_y = (frame_index * 9) % height
-        rectangle = (
-            ((x - rectangle_x) % width < max(4, width // 8))
-            & ((y - rectangle_y) % height < max(4, height // 6))
+        rectangle = ((x - rectangle_x) % width < max(4, width // 8)) & (
+            (y - rectangle_y) % height < max(4, height // 6)
         )
         image[rectangle] = (240, 56, 72)
 
@@ -72,7 +71,9 @@ def slow_detailed_sequence(
 
         image = np.empty((height, width, 3), dtype=np.float64)
         image[..., 0] = 126 + 42 * broad + 25 * fine + fine_detail
-        image[..., 1] = 132 + 38 * np.sin(y * 0.12 + x * 0.08) + 28 * crosshatch + fine_detail
+        image[..., 1] = (
+            132 + 38 * np.sin(y * 0.12 + x * 0.08) + 28 * crosshatch + fine_detail
+        )
         image[..., 2] = 128 + 36 * broad - 27 * fine + 24 * crosshatch + fine_detail
 
         center_x = (width * 0.28 + frame_index * 0.45) % width

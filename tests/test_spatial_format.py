@@ -53,3 +53,8 @@ def test_format_rejects_bad_magic():
 
     with pytest.raises(ValueError, match="Invalid"):
         decode_coefficients(b"NOPE" + encode_coefficients(coefficients)[4:])
+
+
+def test_format_rejects_truncated_header():
+    with pytest.raises(ValueError, match="Truncated"):
+        decode_coefficients(b"WLET" + b"\x00" * 8)

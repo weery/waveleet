@@ -1,10 +1,10 @@
 """Command-line tools for Waveleet."""
 
-from enum import Enum
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from enum import Enum
+from pathlib import Path
 
 import typer
 from PIL import Image
@@ -63,11 +63,7 @@ def generate(
         Profile.FAST: fast_motion_sequence,
         Profile.SLOW: slow_detailed_sequence,
     }
-    profiles = (
-        tuple(generators)
-        if profile is Profile.BOTH
-        else (profile,)
-    )
+    profiles = tuple(generators) if profile is Profile.BOTH else (profile,)
 
     for selected_profile in profiles:
         sequence = generators[selected_profile](
@@ -79,7 +75,9 @@ def generate(
         profile_dir = output_dir / selected_profile.value
         _save_sequence(sequence, profile_dir)
 
-        typer.echo(f"Wrote {frame_count} {selected_profile.value} frames to {profile_dir}")
+        typer.echo(
+            f"Wrote {frame_count} {selected_profile.value} frames to {profile_dir}"
+        )
 
 
 @app.command()
@@ -135,7 +133,9 @@ def encode_reference(
     if source is VideoSource.PNG_SEQUENCE and input_pattern is None:
         raise typer.BadParameter("--input-pattern is required for png-sequence input.")
     if source is VideoSource.SYNTHETIC and input_pattern is not None:
-        raise typer.BadParameter("--input-pattern is only valid for png-sequence input.")
+        raise typer.BadParameter(
+            "--input-pattern is only valid for png-sequence input."
+        )
     if source is VideoSource.PNG_SEQUENCE and (
         frames is not None or duration_seconds is not None
     ):
@@ -153,11 +153,16 @@ def encode_reference(
     output.parent.mkdir(parents=True, exist_ok=True)
 
     if source is VideoSource.PNG_SEQUENCE:
+        png_input_pattern = input_pattern
+        if png_input_pattern is None:
+            raise typer.BadParameter(
+                "--input-pattern is required for png-sequence input."
+            )
         for quality in crf:
             video_output = _crf_output_path(output, quality, len(crf) > 1)
             _run_ffmpeg(
                 ffmpeg=ffmpeg,
-                input_pattern=input_pattern,
+                input_pattern=png_input_pattern,
                 output=video_output,
                 fps=fps,
                 crf=quality,

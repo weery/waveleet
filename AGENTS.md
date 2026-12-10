@@ -6,13 +6,8 @@ Waveleet is an experimental Python/NumPy video codec with a progressive,
 truncatable bitstream. Preserve the project goal of competitive quality on
 slow-motion synthetic scenes while remaining CPU-only and dependency-light.
 
-The implemented work is organized as sessions:
-
-1. Bitstream format and spatial wavelet.
-2. Embedded bitplane coder and byte-truncation decoding.
-3. Motion-compensated temporal lifting.
-4. Motion-aware rate-distortion allocation.
-5. Generated-scene benchmarks and quality metrics.
+The session roadmap and completion record are maintained in
+`docs/README.md`.
 
 Follow session order unless the user explicitly changes scope.
 
@@ -52,7 +47,9 @@ Do not place codec algorithms or unrelated business logic in CLI functions.
 5. Update directly related README and Makefile documentation.
 6. Run the smallest relevant test command, then the full suite when the change
    affects shared code.
-7. Never claim FFmpeg, H.264, or external-tool validation unless it was actually
+7. For every major code change, run the `style-check` skill and make
+   sure `make style` passes before reporting completion.
+8. Never claim FFmpeg, H.264, or external-tool validation unless it was actually
    run in the current environment.
 
 ## Validation commands
@@ -63,6 +60,7 @@ uv run --locked --extra dev pytest
 uv run --locked --extra dev python -m compileall -q src tests
 make test
 make check
+make style
 ```
 
 Use Make targets for common project operations, but keep package changes verified

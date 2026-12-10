@@ -13,7 +13,7 @@ def _prepare(array_like: ArrayLike) -> tuple[NDArray[np.float64], tuple[int, int
     if array.shape[0] < 1 or array.shape[1] < 1:
         raise ValueError("Spatial wavelet input dimensions must be positive.")
 
-    original_shape = array.shape
+    original_shape = (array.shape[0], array.shape[1])
     padded = np.asarray(array, dtype=np.float64)
     pad_height = padded.shape[0] % 2
     pad_width = padded.shape[1] % 2
@@ -26,7 +26,9 @@ def _prepare(array_like: ArrayLike) -> tuple[NDArray[np.float64], tuple[int, int
     return padded, original_shape
 
 
-def haar_forward_1d(values: ArrayLike) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+def haar_forward_1d(
+    values: ArrayLike,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Split an even-length 1D signal into averages and differences."""
     array = np.asarray(values, dtype=np.float64)
     if array.ndim != 1:
@@ -112,7 +114,12 @@ def inverse_haar_2d(
     sizes: list[tuple[int, int]] = []
     active_height, active_width = height, width
     for _ in range(levels):
-        if active_height < 2 or active_width < 2 or active_height % 2 or active_width % 2:
+        if (
+            active_height < 2
+            or active_width < 2
+            or active_height % 2
+            or active_width % 2
+        ):
             break
         sizes.append((active_height, active_width))
         active_height //= 2
@@ -146,11 +153,13 @@ def inverse_haar_2d(
         result[:active_height, :active_width] = reconstructed
 
     if shape is not None:
-        result = result[:shape[0], :shape[1]]
+        result = result[: shape[0], : shape[1]]
     return result
 
 
-def _lift_forward_1d(values: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+def _lift_forward_1d(
+    values: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     length = values.shape[0]
     low_count = (length + 1) // 2
     high_count = length // 2
@@ -172,7 +181,9 @@ def _lift_forward_1d(values: NDArray[np.float64]) -> tuple[NDArray[np.float64], 
     return lows, highs
 
 
-def _lift_inverse_1d(lows: NDArray[np.float64], highs: NDArray[np.float64]) -> NDArray[np.float64]:
+def _lift_inverse_1d(
+    lows: NDArray[np.float64], highs: NDArray[np.float64]
+) -> NDArray[np.float64]:
     low_count = lows.shape[0]
     high_count = highs.shape[0]
     evens = np.empty(low_count, dtype=np.float64)
@@ -245,7 +256,7 @@ def dwt_2d(
         result[low_height:height, low_width:width] = hh
         height, width = low_height, low_width
 
-    return result[:original_shape[0], :original_shape[1]]
+    return result[: original_shape[0], : original_shape[1]]
 
 
 def inverse_dwt_2d(
@@ -286,7 +297,9 @@ def inverse_dwt_2d(
         hh = result[low_height:active_height, low_width:active_width]
 
         row_lows = np.empty((active_height, low_width), dtype=np.float64)
-        row_highs = np.empty((active_height, active_width - low_width), dtype=np.float64)
+        row_highs = np.empty(
+            (active_height, active_width - low_width), dtype=np.float64
+        )
         for column_index in range(low_width):
             row_lows[:, column_index] = _lift_inverse_1d(
                 ll[:, column_index],
@@ -307,7 +320,7 @@ def inverse_dwt_2d(
         result[:active_height, :active_width] = restored
 
     if shape is not None:
-        result = result[:shape[0], :shape[1]]
+        result = result[: shape[0], : shape[1]]
     return result
 
 

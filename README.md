@@ -41,23 +41,23 @@ make help
 make sync
 make test
 make check
+make style
 make generate
 make reference-video
 ```
 
+`make lint` runs Ruff lint and formatting checks; `make typecheck` runs ty.
+`make style` runs both. These tools are included in the `dev` dependency group.
+
 `uv.lock` pins the resolved dependencies; `uv sync` and the Makefile commands keep
 the local environment in sync with it.
 
-## Planned sessions
+## Implementation sessions
 
-1. Define the bitstream format and implement the spatial wavelet.
-2. Implement an embedded bitplane coder and verify decoding at byte truncation points.
-3. Add motion-compensated temporal lifting.
-4. Add a rate-distortion allocator driven by measured motion.
-5. Add generated-scene benchmarks and quality metrics.
-
-For each truncation point, measure PSNR, SSIM, and flicker in frame differences, and
-compare with the same coder run per frame. The first target is a quality improvement
+The session roadmap and completion record are maintained in
+[docs/README.md](docs/README.md). Follow that order unless the user explicitly changes
+scope. For each truncation point, measure PSNR, SSIM, and flicker in frame differences,
+and compare with the same coder run per frame. The first target is a quality improvement
 on slow scenes. The separate solver experiment will check a guaranteed maximum error.
 
 ## Package layout
